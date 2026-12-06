@@ -837,7 +837,7 @@ EOF
         "${HOST_EXT_SCRIPT}"
       else
         for ext in "${missing_exts[@]}"; do
-          code --install-extension "${ext}" --force
+          code --install-extension "${ext}" >/dev/null 2>&1 || true
         done
       fi
       installed_exts="$(code --list-extensions 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)"
