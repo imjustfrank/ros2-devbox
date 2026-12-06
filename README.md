@@ -22,21 +22,19 @@ curl -fsSL https://raw.githubusercontent.com/imjustfrank/ros2-devbox/main/instal
 
 安装完成后可运行 `rosbox doctor` 校验 Docker、VSCode 桥梁插件与镜像就绪状态。
 
-### 2. 打开已有项目，或初始化新 ROS 2 工作区
+### 2. 打开任意 ROS 2 / C++ 项目
 
 ```bash
-# 方式 A：零侵入打开任意已有 C++ / ROS 2 项目（默认当前目录）
+# 零侵入打开本地单包或多包仓库（默认当前目录）
 rosbox open /path/to/your-project
-
-# 方式 B：快速创建一个标准 ROS 2 + C++ 验证工作区并打开
-rosbox init my_ros2_ws
-rosbox open my_ros2_ws
 ```
 
-也可以不启动 VSCode，直接在同款容器内进入终端或执行单条构建/质检命令：
+`rosbox open` 会将你的目录映射到容器内的 `/workspace/src/<目录名>`，并直接打开 `/workspace`；容器内已预置通用 `Makefile`，打开集成终端即可直接运行：
 
 ```bash
-rosbox shell /path/to/your-project -- make check
+make        # 等价于 make build（colcon build + Ninja + ccache + compile_commands.json）
+make test   # 运行 colcon test
+make clean  # 清理容器内 build / install / log（绝不污染宿主机 Git 仓）
 ```
 
 ### 3. 保持工具与镜像同步
@@ -51,12 +49,9 @@ rosbox update
 
 | 命令 | 说明 |
 | :--- | :--- |
-| `rosbox open [dir]` | 以零侵入 DevContainer 模式在 VSCode 中打开指定目录（默认当前目录） |
-| `rosbox shell [dir] [-- cmd]` | 进入挂载指定目录的容器交互终端，或直接执行单条命令后退出 |
-| `rosbox init <dir>` | 基于内置模板初始化一个标准 ROS 2 + C++ 工作区 |
+| `rosbox open [dir]` | 将指定目录映射到容器 `/workspace/src/<目录名>` 并以零侵入 DevContainer 模式在 VSCode 中打开（默认当前目录） |
 | `rosbox update` | 更新本地 `ros2-devbox` 并拉取 GHCR 最新镜像 |
 | `rosbox build [--all]` | 本地构建 `rosbox:humble`（底座缺失时自动构建 `rosbox-base:humble`；`--all` 强制全量构建） |
-| `rosbox test` | 在本地拉起容器运行端到端自测（支持 `--pull` / `--build` / `--build-dev` / `--quick` / `--project <dir>`） |
 | `rosbox ls` | 查看当前由 `rosbox` 管理的容器与镜像状态 |
 | `rosbox clean [--all] [--force]` | 清理已停止的受管容器与历史垫片（`--force` 含运行中容器，`--all` 额外清理悬空镜像层） |
 | `rosbox doctor` | 一键体检宿主机 Docker、VSCode CLI、桥梁插件、SSH Agent 与镜像状态 |
@@ -83,9 +78,8 @@ flowchart LR
 ros2-devbox/
 ├── install.sh           # 一键安装入口脚本
 ├── bin/                 # rosbox 主 CLI 可执行脚本
-├── docker/              # Dockerfile.base 与 Dockerfile.develop 两层镜像定义
-├── config/              # devcontainer.template.json 与宿主机/容器配置模板
-├── templates/           # rosbox init 使用的 ROS 2 + C++ 示例工作区模板
+├── docker/              # Dockerfile.base、Dockerfile.develop、通用工作区 Makefile 与内置测试包 example_cpp
+├── config/              # devcontainer.template.json（零侵入垫片配置模板）
 ├── scripts/             # 本地构建（build_image.sh）、自测（test.sh）与宿主机插件初始化脚本
 ├── .github/             # GitHub Actions 多架构镜像自动构建发布流水线
 └── docs/                # 架构设计、插件实践、快捷键与排障文档

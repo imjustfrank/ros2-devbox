@@ -20,7 +20,7 @@
 | :--- | :--- | :--- |
 | **Layer 1：宿主机（Host）**<br>基础软件与桥梁插件 | • **基础软件**：VSCode 本体、Docker（macOS 推荐 OrbStack）、Git（管理 SSH Key 与拉仓）<br>• **宿主机 VSCode 仅需 3 个桥梁插件**：<br>&nbsp;&nbsp;1. `Dev Containers` (`ms-vscode-remote.remote-containers`)<br>&nbsp;&nbsp;2. `Remote - SSH` (`ms-vscode-remote.remote-ssh`)<br>&nbsp;&nbsp;3. `Docker` (`ms-azuretools.vscode-docker`) | **严禁**在宿主机手动安装 ROS 2 或折腾多版本 C++ 编译器；个人主题、字体与键位等纯 UI 偏好插件留在宿主机并通过 Settings Sync 同步 |
 | **Layer 2：`Dockerfile.base`**<br>通用基础镜像底座<br>`ghcr.io/imjustfrank/rosbox-base:humble` | • **系统与用户**：Ubuntu 22.04、非 root 的 `develop` 默认用户（避免宿主机挂载文件权限错乱）<br>• **编译与调试**：GCC 11 (`gcc`/`g++`)、CMake 3.28.3、Ninja、`colcon`、`ccache`、`clangd`、`clang-format`、`gdb`<br>• **机器人底座**：ROS 2 Humble 基础环境<br>• **运维排障 CLI**：`git`、`vim`、`tmux`、`ripgrep`、`tree`、`procps` (`ps`/`top`)、`htop`、`psmisc`、`lsof`、`strace`、`file`、`iproute2`、`ping`、`dnsutils`、`nc`、`wget`、`rsync`、`zip`/`unzip`、`jq` | 稳定底座，低频变更；团队统一维护并通过 CI 自动发布至 GHCR，保障基础层缓存命中率 |
-| **Layer 3：`Dockerfile.develop`**<br>纯工具研发与质检层<br>`ghcr.io/imjustfrank/rosbox:humble` | • **代码静态检查与文档**：`clang-tidy`、`include-what-you-use` (`iwyu`)、`libclang-common-13-dev`、`doxygen`<br>• **测试与基准依赖**：`libgtest-dev`（GoogleTest）、`libbenchmark-dev`（Google Benchmark）<br>• **提交规范门禁**：`pre-commit`、`gitlint`<br>• **纯工具镜像原则**：**不 `COPY` 任何业务源码**，也不硬编码特定仓库的 `install/setup.bash` | 继承 `rosbox-base:humble` 构建；开箱满足 [`ros2-cpp-template`](https://github.com/imjustfrank/ros2-cpp-template) 的 `make check` / `asan` / `tsan` / `pre-commit` 全部质检门禁 |
+| **Layer 3：`Dockerfile.develop`**<br>纯工具研发与质检层<br>`ghcr.io/imjustfrank/rosbox:humble` | • **代码静态检查与文档**：`clang-tidy`、`include-what-you-use` (`iwyu`)、`libclang-common-13-dev`、`doxygen`<br>• **测试与基准依赖**：`libgtest-dev`（GoogleTest）、`libbenchmark-dev`（Google Benchmark）<br>• **提交规范门禁**：`pre-commit`、`gitlint`<br>• **通用工作区骨架**：预置 `/workspace/Makefile`（封装 `colcon`）与临时自测示例包 `/workspace/src/example_cpp`，**绝不 `COPY` 业务仓库源码** | 继承 `rosbox-base:humble` 构建；开箱满足 [`ros2-cpp-template`](https://github.com/imjustfrank/ros2-cpp-template) 的 `make check` / `asan` / `tsan` / `pre-commit` 全部质检门禁 |
 | **Layer 4：`devcontainer.template.json`**<br>容器内自动安装的 VSCode 插件 | • **C++ 与构建**：`clangd`、`C/C++`（仅用于 `cppdbg` 调试，默认关闭其 IntelliSense）、`CMake Tools`、`Makefile Tools`、`Python`<br>• **机器人与配置**：`ROS 2`（`Ranch-Hand-Robotics.rde-ros-2`）、`YAML`、`XML`<br>• **协作与提效**：`GitLens`、`Git Graph`、`Error Lens`、`Todo Tree`<br>• **可选插件（不默认强装）**：`URDF` 及合规 AI 辅助插件由个人按需安装 | 随 `ros2-devbox` 集中维护；首次进入容器时由 VSCode 自动安装到容器侧，**不在 Dockerfile 中硬编码插件** |
 
 ## 3. 多架构（`amd64` + `arm64`）原生镜像设计
@@ -53,15 +53,13 @@ flowchart TD
 
 `rosbox` 通过**受管垫片（Shim）机制**解耦“开发环境定义”与“业务代码仓库”：
 
-1. **不写入业务仓库**：执行 `rosbox open /path/to/repo` 时，`rosbox` 不会在目标仓库创建 `.devcontainer/`，也不会污染 `git status`。
-2. **动态渲染配置**：`rosbox` 在本地受管目录中基于 `config/devcontainer.template.json` 为目标路径生成专属垫片配置，自动注入：
-   - 目标代码目录绑定挂载（Bind Mount）与工作目录映射；
+1. **不写入业务仓库**：执行 `rosbox open /path/to/repo` 时，`rosbox` 不会在目标仓库创建 `.devcontainer/`，也不会把 `build/`、`install/`、`log/` 落到宿主机项目目录。
+2. **统一映射至 `/workspace/src/<目录名>`**：`rosbox` 在本地受管目录中基于 `config/devcontainer.template.json` 为目标路径生成专属垫片配置，自动注入：
+   - 目标代码目录绑定挂载至 `/workspace/src/<目录名>`，VSCode 打开 `/workspace` 即可直接使用镜像内置的通用 `Makefile`（`make` / `make test` / `make clean`）；
+   - `clangd` 自动指向 `/workspace/build` 的编译数据库，并自动排除 `build/`、`install/`、`log/`；
    - `remoteUser: "develop"` 非 root 身份；
    - GDB 调试必需的 `--cap-add=SYS_PTRACE` 与 `--security-opt seccomp=unconfined`；
    - 宿主机 SSH Agent Forwarding 与 Git 基础配置透传。
-3. **双入口一致体验**：
-   - `rosbox open [dir]`：以 DevContainer 模式拉起 VSCode 并自动连接容器；
-   - `rosbox shell [dir] [-- cmd]`：无需打开编辑器，直接在同款 `rosbox:humble` 容器环境中启动交互 Shell 或执行一次性构建/测试命令（如 `rosbox shell . -- make check`）。
 
 ## 5. 内网与离线环境适配
 

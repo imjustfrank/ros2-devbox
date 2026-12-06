@@ -3,7 +3,7 @@
   "image": "{{IMAGE}}",
   "remoteUser": "develop",
   "workspaceFolder": "/workspace",
-  "workspaceMount": "source={{HOST_PROJECT_DIR}},target=/workspace,type=bind,consistency=delegated",
+  "workspaceMount": "source={{HOST_PROJECT_DIR}},target=/workspace/src/{{PROJECT_NAME}},type=bind,consistency=delegated",
   "runArgs": [
     "--label=rosbox.managed=true",
     "--label=rosbox.project={{HOST_PROJECT_DIR}}",
@@ -18,7 +18,27 @@
     "vscode": {
       "settings": {
         "C_Cpp.intelliSenseEngine": "disabled",
-        "terminal.integrated.defaultProfile.linux": "bash"
+        "clangd.arguments": [
+          "--compile-commands-dir=/workspace/build",
+          "--background-index",
+          "--clang-tidy"
+        ],
+        "terminal.integrated.defaultProfile.linux": "bash",
+        "files.exclude": {
+          "**/build": true,
+          "**/install": true,
+          "**/log": true
+        },
+        "search.exclude": {
+          "**/build": true,
+          "**/install": true,
+          "**/log": true
+        },
+        "files.watcherExclude": {
+          "**/build/**": true,
+          "**/install/**": true,
+          "**/log/**": true
+        }
       },
       "extensions": [
         "llvm-vs-code-extensions.vscode-clangd",

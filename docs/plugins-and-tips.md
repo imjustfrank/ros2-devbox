@@ -148,7 +148,7 @@ C++ / ROS 2 工作区编译后会在 `build/`、`install/`、`log/` 中产生数
 
 ## 4. 中台调试与 Foxglove 可视化说明
 
-- **日常主力（轻量终端 / SSH）**：日常中台开发建议直接在容器集成终端或 `rosbox shell` 中查看日志、运行 `ctest` 与 `ros2 topic echo`，保持容器无 GUI 依赖、启动飞快。
+- **日常主力（轻量终端 / SSH）**：日常中台开发建议直接在容器集成终端中查看日志、运行 `ctest` 与 `ros2 topic echo`，保持容器无 GUI 依赖、启动飞快。
 - **可视化按需扩展（Foxglove）**：不在容器内强行折腾 X11 转发跑 RViz（重度 3D 点云建议交由专用图形机）。若需在本地可视化 Topic / 曲线 / 轨迹，可在容器内运行 `foxglove_bridge`，通过端口映射（默认 WebSocket 端口 `8765`）连接宿主机的 **Foxglove Studio**，并设置独立的 `ROS_DOMAIN_ID` 避免与局域网内其他机器人节点互相干扰。
 
 ## 5. 环境同步与个人配置管理

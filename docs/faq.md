@@ -39,7 +39,7 @@
 **原因**：Docker 默认安全策略禁用了 `ptrace` 系统调用，导致 GDB 无法挂载调试运行中的节点或进程。
 
 **排查与修复**：
-- 使用 `rosbox open` 或 `rosbox shell` 启动的容器**默认已自动注入**调试所需权限，通常开箱可用。
+- 使用 `rosbox open` 启动的容器**默认已自动注入**调试所需权限，通常开箱可用。
 - 如果你是手动 `docker run` 或使用仓库自定义 `.devcontainer/devcontainer.json`，请确保显式添加以下参数后重建容器：
   ```json
   "runArgs": [

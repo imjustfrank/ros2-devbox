@@ -26,10 +26,8 @@ DEV_IMAGE="${ROSBOX_IMAGE:-ghcr.io/imjustfrank/rosbox:humble}"
 LABEL_SCOPE="${ROSBOX_LABEL_SCOPE:-}"
 
 TEMPLATE_DEVCONTAINER="${REPO_ROOT}/config/devcontainer.template.json"
-WORKSPACE_TEMPLATE_DIR="${REPO_ROOT}/templates/workspace"
 BUILD_SCRIPT="${REPO_ROOT}/scripts/build_image.sh"
 HOST_EXT_SCRIPT="${REPO_ROOT}/scripts/install_host_extensions.sh"
-TEST_SCRIPT="${REPO_ROOT}/scripts/test.sh"
 
 # ------------------------------------------------------------------------------
 # Common helpers
@@ -201,13 +199,12 @@ render_shim_devcontainer() {
   local project_name="$3"
   local image="$4"
   local host_project_dir="$5"
-  local container_name="$6"
 
   mkdir -p "$(dirname "${output_file}")"
   python3 -c '
 import json, sys
 
-template_path, output_path, project_name, image, host_project_dir, container_name = sys.argv[1:7]
+template_path, output_path, project_name, image, host_project_dir = sys.argv[1:6]
 
 def json_escape(val):
     return json.dumps(val)[1:-1]
@@ -219,14 +216,13 @@ replacements = {
     "{{PROJECT_NAME}}": json_escape(project_name),
     "{{IMAGE}}": json_escape(image),
     "{{HOST_PROJECT_DIR}}": json_escape(host_project_dir),
-    "{{CONTAINER_NAME}}": json_escape(container_name),
 }
 for k, v in replacements.items():
     content = content.replace(k, v)
 
 with open(output_path, "w", encoding="utf-8") as f:
     f.write(content)
-' "${template_file}" "${output_file}" "${project_name}" "${image}" "${host_project_dir}" "${container_name}"
+' "${template_file}" "${output_file}" "${project_name}" "${image}" "${host_project_dir}"
 }
 
 # ------------------------------------------------------------------------------
@@ -241,12 +237,9 @@ Usage:
   rosbox <command> [options]
 
 Commands:
-  open [dir] [--dry-run]       Open directory in VS Code Dev Container (default: .)
-  shell [dir] [-- cmd...]      Start an interactive container shell or run a command
-  init <dir> [--force]         Scaffold a ROS 2 / C++ workspace template into <dir>
+  open [dir] [--dry-run]       Mount [dir] into /workspace/src/<name> and open in VS Code (default: .)
   update [--build]             Update rosbox repo and pull (or --build) develop image
   build [args...]              Build local rosbox Docker images (passes to build_image.sh)
-  test [args...]               Run local end-to-end self-test in container (passes to test.sh)
   ls                           List rosbox-managed containers and local rosbox images
   clean [--all] [--force]      Remove stopped managed containers & shims (--force includes running)
   doctor [--fix]               Check local prerequisites (--fix installs VS Code extensions)
@@ -316,7 +309,7 @@ EOF
   local target_image="${DEV_IMAGE}"
   local mode=""
   local shim_dir=""
-  local container_name=""
+  local mount_target=""
 
   if [[ -f "${project_devcontainer}" ]]; then
     mode="project"
@@ -346,8 +339,11 @@ EOF
     fi
     local slug project_name shim_devcontainer
     slug="$(compute_slug "${abs_dir}")"
-    container_name="rosbox-${slug}"
     project_name="$(basename "${abs_dir}")"
+    if [[ -z "${project_name}" || "${project_name}" == "/" ]]; then
+      project_name="project"
+    fi
+    mount_target="/workspace/src/${project_name}"
     shim_dir="${PROJECTS_STATE_DIR}/${slug}"
     shim_devcontainer="${shim_dir}/.devcontainer/devcontainer.json"
 
@@ -356,8 +352,7 @@ EOF
       "${shim_devcontainer}" \
       "${project_name}" \
       "${DEV_IMAGE}" \
-      "${abs_dir}" \
-      "${container_name}"
+      "${abs_dir}"
 
     shim_dir="$(resolve_realpath "${shim_dir}")"
     folder_to_open="${shim_dir}"
@@ -374,6 +369,7 @@ EOF
     echo ">>> [DRY-RUN] Mode: ${mode}"
     echo ">>> [DRY-RUN] Project dir: ${abs_dir}"
     if [[ "${mode}" == "shim" ]]; then
+      echo ">>> [DRY-RUN] Mount target: ${mount_target}"
       echo ">>> [DRY-RUN] Shim dir: ${shim_dir}"
     fi
     echo ">>> [DRY-RUN] Image: ${target_image:-<devcontainer build>}"
@@ -396,186 +392,6 @@ EOF
 
   echo ">>> Opening ${abs_dir} in Dev Container (${mode} mode)..."
   code --folder-uri "${uri}"
-}
-
-cmd_shell() {
-  local target_dir=""
-  local passthrough_cmd=()
-
-  while [[ $# -gt 0 ]]; do
-    case "$1" in
-      --)
-        shift
-        while [[ $# -gt 0 ]]; do
-          passthrough_cmd+=("$1")
-          shift
-        done
-        ;;
-      -h|--help)
-        cat <<EOF
-Usage: rosbox shell [dir] [-- cmd...]
-
-Mount [dir] (default: current directory) at /workspace in ${DEV_IMAGE}.
-  - Without '-- cmd...', launches an interactive login shell (bash -l).
-  - With '-- cmd...', executes the command directly and exits.
-
-Examples:
-  rosbox shell
-  rosbox shell ./my-project
-  rosbox shell ./my-project -- make build
-EOF
-        return 0
-        ;;
-      -*)
-        echo "[ERROR] Unknown option for 'shell': $1 (use '--' before container commands)" >&2
-        exit 1
-        ;;
-      *)
-        if [[ -n "${target_dir}" ]]; then
-          echo "[ERROR] Unexpected argument: $1 (use '--' before container commands)" >&2
-          exit 1
-        fi
-        target_dir="$1"
-        shift
-        ;;
-    esac
-  done
-
-  target_dir="${target_dir:-.}"
-  if [[ ! -d "${target_dir}" ]]; then
-    echo "[ERROR] Directory does not exist: ${target_dir}" >&2
-    exit 1
-  fi
-
-  local abs_dir
-  abs_dir="$(resolve_realpath "${target_dir}")"
-  ensure_image "${DEV_IMAGE}"
-
-  local docker_args=(run --rm)
-  if [[ -t 0 && -t 1 ]]; then
-    docker_args+=(-it)
-  elif [[ ${#passthrough_cmd[@]} -eq 0 ]]; then
-    docker_args+=(-i)
-  fi
-
-  docker_args+=(
-    --label "rosbox.managed=true"
-    --label "rosbox.project=${abs_dir}"
-    --cap-add=SYS_PTRACE
-    --security-opt "seccomp=unconfined"
-    -e "ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-42}"
-    -v "${abs_dir}:/workspace"
-    -w /workspace
-  )
-  if [[ -n "${LABEL_SCOPE}" ]]; then
-    docker_args+=(--label "rosbox.scope=${LABEL_SCOPE}")
-  fi
-  if [[ -f "${HOME}/.gitconfig" ]]; then
-    docker_args+=(-v "${HOME}/.gitconfig:/home/develop/.gitconfig:ro")
-  fi
-  if [[ "$(uname -s)" == "Darwin" ]]; then
-    docker_args+=(-v "/run/host-services/ssh-auth.sock:/run/host-services/ssh-auth.sock" -e "SSH_AUTH_SOCK=/run/host-services/ssh-auth.sock")
-  elif [[ -n "${SSH_AUTH_SOCK:-}" && -S "${SSH_AUTH_SOCK}" ]]; then
-    docker_args+=(-v "${SSH_AUTH_SOCK}:/tmp/rosbox-ssh-auth.sock" -e "SSH_AUTH_SOCK=/tmp/rosbox-ssh-auth.sock")
-  fi
-  docker_args+=("${DEV_IMAGE}")
-
-  if [[ ${#passthrough_cmd[@]} -gt 0 ]]; then
-    exec docker "${docker_args[@]}" "${passthrough_cmd[@]}"
-  else
-    exec docker "${docker_args[@]}" bash -l
-  fi
-}
-
-cmd_init() {
-  local target_dir=""
-  local force=false
-
-  while [[ $# -gt 0 ]]; do
-    case "$1" in
-      --force|-f)
-        force=true
-        shift
-        ;;
-      -h|--help)
-        cat <<EOF
-Usage: rosbox init <dir> [--force]
-
-Copy the rosbox workspace template into <dir> (creating <dir> if needed).
-Existing files are skipped unless --force is specified.
-EOF
-        return 0
-        ;;
-      -*)
-        echo "[ERROR] Unknown option for 'init': $1" >&2
-        exit 1
-        ;;
-      *)
-        if [[ -n "${target_dir}" ]]; then
-          echo "[ERROR] Unexpected extra argument: $1" >&2
-          exit 1
-        fi
-        target_dir="$1"
-        shift
-        ;;
-    esac
-  done
-
-  if [[ -z "${target_dir}" ]]; then
-    echo "[ERROR] Usage: rosbox init <dir> [--force]" >&2
-    exit 1
-  fi
-
-  if [[ ! -d "${WORKSPACE_TEMPLATE_DIR}" ]]; then
-    echo "[ERROR] Workspace template directory not found: ${WORKSPACE_TEMPLATE_DIR}" >&2
-    exit 1
-  fi
-
-  mkdir -p "${target_dir}"
-  local abs_dir
-  abs_dir="$(resolve_realpath "${target_dir}")"
-
-  echo ">>> Initializing ROS 2 workspace in ${abs_dir}..."
-  python3 -c '
-import os, shutil, sys
-
-src_root, dst_root, force_flag = sys.argv[1], sys.argv[2], sys.argv[3] == "true"
-created = 0
-overwritten = 0
-skipped = 0
-
-for root, dirs, files in os.walk(src_root):
-    rel_root = os.path.relpath(root, src_root)
-    dst_dir = dst_root if rel_root == "." else os.path.join(dst_root, rel_root)
-    os.makedirs(dst_dir, exist_ok=True)
-    for name in sorted(files):
-        src_file = os.path.join(root, name)
-        dst_file = os.path.join(dst_dir, name)
-        rel_path = name if rel_root == "." else os.path.join(rel_root, name)
-        if os.path.exists(dst_file) or os.path.islink(dst_file):
-            if force_flag:
-                if os.path.islink(dst_file):
-                    os.unlink(dst_file)
-                shutil.copy2(src_file, dst_file)
-                print(f"  [overwrite] {rel_path}")
-                overwritten += 1
-            else:
-                print(f"  [skip]      {rel_path}")
-                skipped += 1
-        else:
-            shutil.copy2(src_file, dst_file)
-            print(f"  [create]    {rel_path}")
-            created += 1
-
-print(f">>> Summary: {created} created, {overwritten} overwritten, {skipped} skipped.")
-' "${WORKSPACE_TEMPLATE_DIR}" "${abs_dir}" "${force}"
-
-  cat <<EOF
-
-Quick start:
-  rosbox open "${target_dir}"
-  rosbox shell "${target_dir}" -- make build
-EOF
 }
 
 cmd_update() {
@@ -972,14 +788,6 @@ EOF
   echo ">>> Uninstall complete."
 }
 
-cmd_test() {
-  if [[ ! -x "${TEST_SCRIPT}" ]]; then
-    echo "[ERROR] Test script not found or not executable: ${TEST_SCRIPT}" >&2
-    exit 1
-  fi
-  "${TEST_SCRIPT}" "$@"
-}
-
 # ------------------------------------------------------------------------------
 # Dispatch
 # ------------------------------------------------------------------------------
@@ -993,20 +801,11 @@ case "${subcmd}" in
   open)
     cmd_open "$@"
     ;;
-  shell)
-    cmd_shell "$@"
-    ;;
-  init)
-    cmd_init "$@"
-    ;;
   update)
     cmd_update "$@"
     ;;
   build)
     cmd_build "$@"
-    ;;
-  test)
-    cmd_test "$@"
     ;;
   ls)
     cmd_ls "$@"

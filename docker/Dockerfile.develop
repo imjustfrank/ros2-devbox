@@ -34,7 +34,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 USER ${USERNAME}
 WORKDIR /workspace
 
-# 自动加载项目工作区环境变量（运行时 bind-mount /workspace，编过即生效，未编译时返回 0）
+# 预置通用 ROS 2 工作区骨架：Makefile 与内置示例包 example_cpp（方便当前阶段直接测试，后续稳定后可移除）
+RUN mkdir -p /workspace/src
+COPY --chown=${USERNAME}:${USERNAME} Makefile /workspace/Makefile
+COPY --chown=${USERNAME}:${USERNAME} example_cpp /workspace/src/example_cpp
+
+# 自动加载工作区构建产物环境变量（编过即生效，未编译时返回 0）
 RUN echo 'if [ -f /workspace/install/setup.bash ]; then source /workspace/install/setup.bash; fi' >> ~/.bashrc
 
 CMD ["/bin/bash"]
