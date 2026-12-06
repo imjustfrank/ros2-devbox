@@ -1,0 +1,39 @@
+{
+  "name": "rosbox ({{PROJECT_NAME}})",
+  "image": "{{IMAGE}}",
+  "remoteUser": "develop",
+  "workspaceFolder": "/workspace",
+  "workspaceMount": "source={{HOST_PROJECT_DIR}},target=/workspace,type=bind,consistency=delegated",
+  "runArgs": [
+    "--label=rosbox.managed=true",
+    "--label=rosbox.project={{HOST_PROJECT_DIR}}",
+    "--cap-add=SYS_PTRACE",
+    "--security-opt",
+    "seccomp=unconfined"
+  ],
+  "containerEnv": {
+    "ROS_DOMAIN_ID": "42"
+  },
+  "customizations": {
+    "vscode": {
+      "settings": {
+        "C_Cpp.intelliSenseEngine": "disabled",
+        "terminal.integrated.defaultProfile.linux": "bash"
+      },
+      "extensions": [
+        "llvm-vs-code-extensions.vscode-clangd",
+        "ms-vscode.cpptools",
+        "ms-vscode.cmake-tools",
+        "ms-vscode.makefile-tools",
+        "ms-python.python",
+        "Ranch-Hand-Robotics.rde-ros-2",
+        "redhat.vscode-yaml",
+        "redhat.vscode-xml",
+        "eamodio.gitlens",
+        "mhutchie.git-graph",
+        "usernamehw.errorlens",
+        "gruntfuggly.todo-tree"
+      ]
+    }
+  }
+}

@@ -1,0 +1,1035 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# ==============================================================================
+# rosbox — Zero-intrusion ROS 2 / C++ Dev Container CLI
+# 100% compatible with macOS Bash 3.2 and Linux Bash 4/5.
+# ==============================================================================
+
+VERSION="0.1.0"
+
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "[ERROR] 'python3' is required to run rosbox." >&2
+  exit 1
+fi
+
+SELF_REALPATH="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$0")"
+REPO_ROOT="$(cd "$(dirname "${SELF_REALPATH}")/.." && pwd)"
+
+ROSBOX_HOME="${ROSBOX_HOME:-${HOME}/.local/share/ros2-devbox}"
+ROSBOX_BIN_DIR="${ROSBOX_BIN_DIR:-${HOME}/.local/bin}"
+STATE_DIR="${XDG_STATE_HOME:-${HOME}/.local/state}/rosbox"
+PROJECTS_STATE_DIR="${STATE_DIR}/projects"
+
+BASE_IMAGE="${ROSBOX_BASE_IMAGE:-ghcr.io/imjustfrank/rosbox-base:humble}"
+DEV_IMAGE="${ROSBOX_IMAGE:-ghcr.io/imjustfrank/rosbox:humble}"
+LABEL_SCOPE="${ROSBOX_LABEL_SCOPE:-}"
+
+TEMPLATE_DEVCONTAINER="${REPO_ROOT}/config/devcontainer.template.json"
+WORKSPACE_TEMPLATE_DIR="${REPO_ROOT}/templates/workspace"
+BUILD_SCRIPT="${REPO_ROOT}/scripts/build_image.sh"
+HOST_EXT_SCRIPT="${REPO_ROOT}/scripts/install_host_extensions.sh"
+TEST_SCRIPT="${REPO_ROOT}/scripts/test.sh"
+
+# ------------------------------------------------------------------------------
+# Common helpers
+# ------------------------------------------------------------------------------
+
+resolve_realpath() {
+  python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$1"
+}
+
+compute_slug() {
+  python3 -c '
+import hashlib, os, re, sys
+abs_dir = os.path.realpath(sys.argv[1])
+base = os.path.basename(abs_dir.rstrip(os.sep)) or "project"
+sanitized = re.sub(r"[^a-z0-9_-]+", "-", base.lower()).strip("-_")
+sanitized = sanitized[:24].rstrip("-_") or "project"
+digest = hashlib.sha256(abs_dir.encode("utf-8")).hexdigest()[:6]
+print(f"{sanitized}-{digest}")
+' "$1"
+}
+
+encode_hex_path() {
+  python3 -c 'import sys; print(sys.argv[1].encode("utf-8").hex())' "$1"
+}
+
+encode_uri_path() {
+  python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe="/"))' "$1"
+}
+
+# Read workspaceFolder and image from a devcontainer.json (supports JSONC comments).
+read_devcontainer_meta() {
+  python3 -c '
+import json, os, re, sys
+
+def strip_jsonc(text):
+    out = []
+    i = 0
+    n = len(text)
+    in_str = False
+    escape = False
+    while i < n:
+        c = text[i]
+        if in_str:
+            out.append(c)
+            if escape:
+                escape = False
+            elif c == "\\":
+                escape = True
+            elif c == "\"":
+                in_str = False
+            i += 1
+        else:
+            if c == "\"":
+                in_str = True
+                out.append(c)
+                i += 1
+            elif c == "/" and i + 1 < n and text[i + 1] == "/":
+                i += 2
+                while i < n and text[i] != "\n":
+                    i += 1
+            elif c == "/" and i + 1 < n and text[i + 1] == "*":
+                i += 2
+                while i + 1 < n and not (text[i] == "*" and text[i + 1] == "/"):
+                    i += 1
+                i += 2
+            else:
+                out.append(c)
+                i += 1
+    cleaned = "".join(out)
+    cleaned = re.sub(r",\s*([}\]])", r"\1", cleaned)
+    return cleaned
+
+cfg_path = sys.argv[1]
+project_dir = sys.argv[2]
+basename = os.path.basename(project_dir.rstrip(os.sep)) or "workspace"
+ws = f"/workspaces/{basename}"
+img = ""
+try:
+    with open(cfg_path, "r", encoding="utf-8") as f:
+        cfg = json.loads(strip_jsonc(f.read()))
+    if isinstance(cfg, dict):
+        raw_ws = cfg.get("workspaceFolder")
+        if raw_ws:
+            ws = raw_ws.replace("${localWorkspaceFolderBasename}", basename)
+        elif isinstance(cfg.get("workspaceMount"), str) and "target=/workspace" in cfg["workspaceMount"]:
+            ws = "/workspace"
+        raw_img = cfg.get("image") or ""
+        if raw_img:
+            img = raw_img.replace("${localWorkspaceFolderBasename}", basename)
+except Exception:
+    pass
+print(ws)
+print(img)
+' "$1" "$2"
+}
+
+require_docker() {
+  if ! command -v docker >/dev/null 2>&1; then
+    echo "[ERROR] 'docker' CLI not found in PATH." >&2
+    exit 1
+  fi
+  if ! docker info >/dev/null 2>&1; then
+    echo "[ERROR] Docker daemon is not reachable. Please start Docker and retry." >&2
+    exit 1
+  fi
+}
+
+ensure_image() {
+  local image="$1"
+  require_docker
+  if docker image inspect "${image}" >/dev/null 2>&1; then
+    return 0
+  fi
+
+  echo ">>> Image '${image}' not found locally; pulling..."
+  if docker pull "${image}"; then
+    return 0
+  fi
+
+  echo "[ERROR] Failed to pull image '${image}'." >&2
+  echo "        If you are offline or the image is not published yet, build locally:" >&2
+  echo "          rosbox build --all" >&2
+  exit 1
+}
+
+remove_managed_containers() {
+  local mode="${1:-stopped}" # stopped | all
+  if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
+    echo "[WARN] Docker daemon is not reachable; skipping managed container removal."
+    return 0
+  fi
+
+  local label_filters=(--filter "label=rosbox.managed=true")
+  if [[ -n "${LABEL_SCOPE}" ]]; then
+    label_filters+=(--filter "label=rosbox.scope=${LABEL_SCOPE}")
+  fi
+
+  local containers_to_remove=()
+  local cid
+  if [[ "${mode}" == "all" ]]; then
+    while IFS= read -r cid; do
+      [[ -n "${cid}" ]] && containers_to_remove+=("${cid}")
+    done < <(docker ps -aq "${label_filters[@]}")
+  else
+    local st
+    for st in exited created dead; do
+      while IFS= read -r cid; do
+        [[ -n "${cid}" ]] && containers_to_remove+=("${cid}")
+      done < <(docker ps -aq "${label_filters[@]}" --filter "status=${st}")
+    done
+    local running_cids
+    running_cids="$(docker ps -q "${label_filters[@]}" || true)"
+    if [[ -n "${running_cids}" ]]; then
+      echo "  [WARN] Active rosbox container(s) left running (pass --force to stop and remove them)."
+    fi
+  fi
+
+  if [[ ${#containers_to_remove[@]} -gt 0 ]]; then
+    echo "  -> Removing rosbox-managed containers: ${containers_to_remove[*]}"
+    docker rm -f "${containers_to_remove[@]}" >/dev/null
+  else
+    echo "  -> No matching rosbox-managed containers found."
+  fi
+}
+
+render_shim_devcontainer() {
+  local template_file="$1"
+  local output_file="$2"
+  local project_name="$3"
+  local image="$4"
+  local host_project_dir="$5"
+  local container_name="$6"
+
+  mkdir -p "$(dirname "${output_file}")"
+  python3 -c '
+import json, sys
+
+template_path, output_path, project_name, image, host_project_dir, container_name = sys.argv[1:7]
+
+def json_escape(val):
+    return json.dumps(val)[1:-1]
+
+with open(template_path, "r", encoding="utf-8") as f:
+    content = f.read()
+
+replacements = {
+    "{{PROJECT_NAME}}": json_escape(project_name),
+    "{{IMAGE}}": json_escape(image),
+    "{{HOST_PROJECT_DIR}}": json_escape(host_project_dir),
+    "{{CONTAINER_NAME}}": json_escape(container_name),
+}
+for k, v in replacements.items():
+    content = content.replace(k, v)
+
+with open(output_path, "w", encoding="utf-8") as f:
+    f.write(content)
+' "${template_file}" "${output_file}" "${project_name}" "${image}" "${host_project_dir}" "${container_name}"
+}
+
+# ------------------------------------------------------------------------------
+# Subcommands
+# ------------------------------------------------------------------------------
+
+cmd_usage() {
+  cat <<EOF
+rosbox ${VERSION} — Zero-intrusion ROS 2 / C++ Dev Container CLI
+
+Usage:
+  rosbox <command> [options]
+
+Commands:
+  open [dir] [--dry-run]       Open directory in VS Code Dev Container (default: .)
+  shell [dir] [-- cmd...]      Start an interactive container shell or run a command
+  init <dir> [--force]         Scaffold a ROS 2 / C++ workspace template into <dir>
+  update [--build]             Update rosbox repo and pull (or --build) develop image
+  build [args...]              Build local rosbox Docker images (passes to build_image.sh)
+  test [args...]               Run local end-to-end self-test in container (passes to test.sh)
+  ls                           List rosbox-managed containers and local rosbox images
+  clean [--all] [--force]      Remove stopped managed containers & shims (--force includes running)
+  doctor [--fix]               Check local prerequisites (--fix installs VS Code extensions)
+  uninstall                    Remove containers, shim state, symlink, and ROSBOX_HOME
+  help | -h | --help           Show this help message
+  --version                    Show rosbox version
+
+Environment Variables:
+  ROSBOX_IMAGE        Develop image (default: ghcr.io/imjustfrank/rosbox:humble)
+  ROSBOX_BASE_IMAGE   Base image    (default: ghcr.io/imjustfrank/rosbox-base:humble)
+  ROSBOX_HOME         Install home  (default: ~/.local/share/ros2-devbox)
+  ROSBOX_BIN_DIR      CLI bin dir   (default: ~/.local/bin)
+EOF
+}
+
+cmd_open() {
+  local target_dir=""
+  local dry_run=false
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --dry-run)
+        dry_run=true
+        shift
+        ;;
+      -h|--help)
+        cat <<EOF
+Usage: rosbox open [dir] [--dry-run]
+
+Open [dir] (default: current directory) in VS Code Dev Container.
+  - If <dir>/.devcontainer/devcontainer.json exists, opens <dir> directly.
+  - Otherwise generates a zero-intrusion shim under ${PROJECTS_STATE_DIR}/<slug>.
+
+Options:
+  --dry-run   Generate shim (if needed) and print the VS Code URI without pulling or launching
+  -h, --help  Show this help message
+EOF
+        return 0
+        ;;
+      -*)
+        echo "[ERROR] Unknown option for 'open': $1" >&2
+        exit 1
+        ;;
+      *)
+        if [[ -n "${target_dir}" ]]; then
+          echo "[ERROR] Unexpected extra argument: $1" >&2
+          exit 1
+        fi
+        target_dir="$1"
+        shift
+        ;;
+    esac
+  done
+
+  target_dir="${target_dir:-.}"
+  if [[ ! -d "${target_dir}" ]]; then
+    echo "[ERROR] Directory does not exist: ${target_dir}" >&2
+    exit 1
+  fi
+
+  local abs_dir
+  abs_dir="$(resolve_realpath "${target_dir}")"
+
+  local project_devcontainer="${abs_dir}/.devcontainer/devcontainer.json"
+  local folder_to_open=""
+  local workspace_folder="/workspace"
+  local target_image="${DEV_IMAGE}"
+  local mode=""
+  local shim_dir=""
+  local container_name=""
+
+  if [[ -f "${project_devcontainer}" ]]; then
+    mode="project"
+    folder_to_open="${abs_dir}"
+    local meta_lines=()
+    local line
+    while IFS= read -r line; do
+      meta_lines+=("${line}")
+    done < <(read_devcontainer_meta "${project_devcontainer}" "${abs_dir}")
+    if [[ ${#meta_lines[@]} -ge 1 && -n "${meta_lines[0]}" ]]; then
+      workspace_folder="${meta_lines[0]}"
+    fi
+    if [[ ${#meta_lines[@]} -ge 2 ]]; then
+      target_image="${meta_lines[1]}"
+    else
+      target_image=""
+    fi
+  else
+    mode="shim"
+    if [[ "${abs_dir}" == *,* ]]; then
+      echo "[ERROR] Project path contains a comma (','), which is unsupported by Docker --mount: ${abs_dir}" >&2
+      exit 1
+    fi
+    if [[ ! -f "${TEMPLATE_DEVCONTAINER}" ]]; then
+      echo "[ERROR] Dev Container template not found: ${TEMPLATE_DEVCONTAINER}" >&2
+      exit 1
+    fi
+    local slug project_name shim_devcontainer
+    slug="$(compute_slug "${abs_dir}")"
+    container_name="rosbox-${slug}"
+    project_name="$(basename "${abs_dir}")"
+    shim_dir="${PROJECTS_STATE_DIR}/${slug}"
+    shim_devcontainer="${shim_dir}/.devcontainer/devcontainer.json"
+
+    render_shim_devcontainer \
+      "${TEMPLATE_DEVCONTAINER}" \
+      "${shim_devcontainer}" \
+      "${project_name}" \
+      "${DEV_IMAGE}" \
+      "${abs_dir}" \
+      "${container_name}"
+
+    shim_dir="$(resolve_realpath "${shim_dir}")"
+    folder_to_open="${shim_dir}"
+    workspace_folder="/workspace"
+    target_image="${DEV_IMAGE}"
+  fi
+
+  local hex_path encoded_ws uri
+  hex_path="$(encode_hex_path "${folder_to_open}")"
+  encoded_ws="$(encode_uri_path "${workspace_folder}")"
+  uri="vscode-remote://dev-container+${hex_path}${encoded_ws}"
+
+  if [[ "${dry_run}" == "true" ]]; then
+    echo ">>> [DRY-RUN] Mode: ${mode}"
+    echo ">>> [DRY-RUN] Project dir: ${abs_dir}"
+    if [[ "${mode}" == "shim" ]]; then
+      echo ">>> [DRY-RUN] Shim dir: ${shim_dir}"
+    fi
+    echo ">>> [DRY-RUN] Image: ${target_image:-<devcontainer build>}"
+    echo ">>> [DRY-RUN] Workspace folder: ${workspace_folder}"
+    echo ">>> [DRY-RUN] URI: ${uri}"
+    echo ">>> [DRY-RUN] Command: code --folder-uri \"${uri}\""
+    return 0
+  fi
+
+  if ! command -v code >/dev/null 2>&1; then
+    echo "[ERROR] 'code' CLI not found in PATH." >&2
+    echo "        Open VS Code -> Cmd+Shift+P (Ctrl+Shift+P on Linux/Win) ->" >&2
+    echo "        Shell Command: Install 'code' command in PATH" >&2
+    exit 1
+  fi
+
+  if [[ -n "${target_image}" && "${target_image}" != *'${'* ]]; then
+    ensure_image "${target_image}"
+  fi
+
+  echo ">>> Opening ${abs_dir} in Dev Container (${mode} mode)..."
+  code --folder-uri "${uri}"
+}
+
+cmd_shell() {
+  local target_dir=""
+  local passthrough_cmd=()
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --)
+        shift
+        while [[ $# -gt 0 ]]; do
+          passthrough_cmd+=("$1")
+          shift
+        done
+        ;;
+      -h|--help)
+        cat <<EOF
+Usage: rosbox shell [dir] [-- cmd...]
+
+Mount [dir] (default: current directory) at /workspace in ${DEV_IMAGE}.
+  - Without '-- cmd...', launches an interactive login shell (bash -l).
+  - With '-- cmd...', executes the command directly and exits.
+
+Examples:
+  rosbox shell
+  rosbox shell ./my-project
+  rosbox shell ./my-project -- make build
+EOF
+        return 0
+        ;;
+      -*)
+        echo "[ERROR] Unknown option for 'shell': $1 (use '--' before container commands)" >&2
+        exit 1
+        ;;
+      *)
+        if [[ -n "${target_dir}" ]]; then
+          echo "[ERROR] Unexpected argument: $1 (use '--' before container commands)" >&2
+          exit 1
+        fi
+        target_dir="$1"
+        shift
+        ;;
+    esac
+  done
+
+  target_dir="${target_dir:-.}"
+  if [[ ! -d "${target_dir}" ]]; then
+    echo "[ERROR] Directory does not exist: ${target_dir}" >&2
+    exit 1
+  fi
+
+  local abs_dir
+  abs_dir="$(resolve_realpath "${target_dir}")"
+  ensure_image "${DEV_IMAGE}"
+
+  local docker_args=(run --rm)
+  if [[ -t 0 && -t 1 ]]; then
+    docker_args+=(-it)
+  elif [[ ${#passthrough_cmd[@]} -eq 0 ]]; then
+    docker_args+=(-i)
+  fi
+
+  docker_args+=(
+    --label "rosbox.managed=true"
+    --label "rosbox.project=${abs_dir}"
+    --cap-add=SYS_PTRACE
+    --security-opt "seccomp=unconfined"
+    -e "ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-42}"
+    -v "${abs_dir}:/workspace"
+    -w /workspace
+  )
+  if [[ -n "${LABEL_SCOPE}" ]]; then
+    docker_args+=(--label "rosbox.scope=${LABEL_SCOPE}")
+  fi
+  if [[ -f "${HOME}/.gitconfig" ]]; then
+    docker_args+=(-v "${HOME}/.gitconfig:/home/develop/.gitconfig:ro")
+  fi
+  if [[ "$(uname -s)" == "Darwin" ]]; then
+    docker_args+=(-v "/run/host-services/ssh-auth.sock:/run/host-services/ssh-auth.sock" -e "SSH_AUTH_SOCK=/run/host-services/ssh-auth.sock")
+  elif [[ -n "${SSH_AUTH_SOCK:-}" && -S "${SSH_AUTH_SOCK}" ]]; then
+    docker_args+=(-v "${SSH_AUTH_SOCK}:/tmp/rosbox-ssh-auth.sock" -e "SSH_AUTH_SOCK=/tmp/rosbox-ssh-auth.sock")
+  fi
+  docker_args+=("${DEV_IMAGE}")
+
+  if [[ ${#passthrough_cmd[@]} -gt 0 ]]; then
+    exec docker "${docker_args[@]}" "${passthrough_cmd[@]}"
+  else
+    exec docker "${docker_args[@]}" bash -l
+  fi
+}
+
+cmd_init() {
+  local target_dir=""
+  local force=false
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --force|-f)
+        force=true
+        shift
+        ;;
+      -h|--help)
+        cat <<EOF
+Usage: rosbox init <dir> [--force]
+
+Copy the rosbox workspace template into <dir> (creating <dir> if needed).
+Existing files are skipped unless --force is specified.
+EOF
+        return 0
+        ;;
+      -*)
+        echo "[ERROR] Unknown option for 'init': $1" >&2
+        exit 1
+        ;;
+      *)
+        if [[ -n "${target_dir}" ]]; then
+          echo "[ERROR] Unexpected extra argument: $1" >&2
+          exit 1
+        fi
+        target_dir="$1"
+        shift
+        ;;
+    esac
+  done
+
+  if [[ -z "${target_dir}" ]]; then
+    echo "[ERROR] Usage: rosbox init <dir> [--force]" >&2
+    exit 1
+  fi
+
+  if [[ ! -d "${WORKSPACE_TEMPLATE_DIR}" ]]; then
+    echo "[ERROR] Workspace template directory not found: ${WORKSPACE_TEMPLATE_DIR}" >&2
+    exit 1
+  fi
+
+  mkdir -p "${target_dir}"
+  local abs_dir
+  abs_dir="$(resolve_realpath "${target_dir}")"
+
+  echo ">>> Initializing ROS 2 workspace in ${abs_dir}..."
+  python3 -c '
+import os, shutil, sys
+
+src_root, dst_root, force_flag = sys.argv[1], sys.argv[2], sys.argv[3] == "true"
+created = 0
+overwritten = 0
+skipped = 0
+
+for root, dirs, files in os.walk(src_root):
+    rel_root = os.path.relpath(root, src_root)
+    dst_dir = dst_root if rel_root == "." else os.path.join(dst_root, rel_root)
+    os.makedirs(dst_dir, exist_ok=True)
+    for name in sorted(files):
+        src_file = os.path.join(root, name)
+        dst_file = os.path.join(dst_dir, name)
+        rel_path = name if rel_root == "." else os.path.join(rel_root, name)
+        if os.path.exists(dst_file) or os.path.islink(dst_file):
+            if force_flag:
+                if os.path.islink(dst_file):
+                    os.unlink(dst_file)
+                shutil.copy2(src_file, dst_file)
+                print(f"  [overwrite] {rel_path}")
+                overwritten += 1
+            else:
+                print(f"  [skip]      {rel_path}")
+                skipped += 1
+        else:
+            shutil.copy2(src_file, dst_file)
+            print(f"  [create]    {rel_path}")
+            created += 1
+
+print(f">>> Summary: {created} created, {overwritten} overwritten, {skipped} skipped.")
+' "${WORKSPACE_TEMPLATE_DIR}" "${abs_dir}" "${force}"
+
+  cat <<EOF
+
+Quick start:
+  rosbox open "${target_dir}"
+  rosbox shell "${target_dir}" -- make build
+EOF
+}
+
+cmd_update() {
+  local do_build=false
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --build)
+        do_build=true
+        shift
+        ;;
+      -h|--help)
+        cat <<EOF
+Usage: rosbox update [--build]
+
+Update the ros2-devbox repository (git pull --ff-only) and refresh the develop image:
+  - Default: pull ${DEV_IMAGE}, remove managed containers, prune dangling images.
+  - --build: rebuild locally via scripts/build_image.sh --develop.
+EOF
+        return 0
+        ;;
+      *)
+        echo "[ERROR] Unknown option for 'update': $1" >&2
+        exit 1
+        ;;
+    esac
+  done
+
+  if [[ -d "${REPO_ROOT}/.git" ]]; then
+    echo ">>> Updating repository at ${REPO_ROOT}..."
+    if ! GIT_TERMINAL_PROMPT=0 git -C "${REPO_ROOT}" pull --ff-only; then
+      if [[ "${do_build}" == "true" ]]; then
+        echo "[WARN] git pull failed (offline or local changes); continuing local build..."
+      else
+        exit 1
+      fi
+    fi
+  else
+    echo "[WARN] ${REPO_ROOT} is not a git repository; skipping git pull."
+  fi
+
+  if [[ "${do_build}" == "true" ]]; then
+    if [[ ! -x "${BUILD_SCRIPT}" ]]; then
+      echo "[ERROR] Build script not found or not executable: ${BUILD_SCRIPT}" >&2
+      exit 1
+    fi
+    "${BUILD_SCRIPT}" --develop
+  else
+    require_docker
+    echo ">>> Pulling latest develop image (${DEV_IMAGE})..."
+    if ! docker pull "${DEV_IMAGE}"; then
+      echo "[ERROR] Failed to pull '${DEV_IMAGE}'." >&2
+      echo "        If you are offline, rebuild locally with:" >&2
+      echo "          rosbox update --build" >&2
+      exit 1
+    fi
+    echo ">>> Cleaning stopped rosbox-managed containers and dangling layers..."
+    remove_managed_containers stopped
+    docker image prune -f >/dev/null || true
+    echo ">>> Update complete!"
+  fi
+}
+
+cmd_build() {
+  if [[ ! -x "${BUILD_SCRIPT}" ]]; then
+    echo "[ERROR] Build script not found or not executable: ${BUILD_SCRIPT}" >&2
+    exit 1
+  fi
+  exec "${BUILD_SCRIPT}" "$@"
+}
+
+cmd_ls() {
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -h|--help)
+        echo "Usage: rosbox ls"
+        echo "List rosbox-managed containers and local rosbox Docker images."
+        return 0
+        ;;
+      *)
+        echo "[ERROR] Unknown option for 'ls': $1" >&2
+        exit 1
+        ;;
+    esac
+  done
+
+  require_docker
+
+  echo "=== Managed Containers (label=rosbox.managed=true) ==="
+  local container_ids
+  container_ids="$(docker ps -aq --filter "label=rosbox.managed=true")"
+  if [[ -n "${container_ids}" ]]; then
+    docker ps -a --filter "label=rosbox.managed=true" \
+      --format "table {{.ID}}\t{{.Names}}\t{{.Status}}\t{{.Image}}\t{{.Label \"rosbox.project\"}}"
+  else
+    echo "(none)"
+  fi
+
+  echo ""
+  echo "=== rosbox Images ==="
+  local base_repo dev_repo img_rows
+  base_repo="${BASE_IMAGE%:*}"
+  dev_repo="${DEV_IMAGE%:*}"
+  img_rows="$(docker images --format "{{.Repository}}\t{{.Tag}}\t{{.ID}}\t{{.Size}}\t{{.CreatedSince}}" \
+    | grep -E "rosbox|${base_repo}|${dev_repo}" || true)"
+  if [[ -n "${img_rows}" ]]; then
+    printf "REPOSITORY\tTAG\tIMAGE ID\tSIZE\tCREATED\n%s\n" "${img_rows}" | column -t -s $'\t'
+  else
+    echo "(none)"
+  fi
+}
+
+cmd_clean() {
+  local clean_all=false
+  local clean_force=false
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --all|-a)
+        clean_all=true
+        shift
+        ;;
+      --force|-f)
+        clean_force=true
+        shift
+        ;;
+      -h|--help)
+        cat <<EOF
+Usage: rosbox clean [--all] [--force]
+
+Remove stopped rosbox-managed containers and shim state (${PROJECTS_STATE_DIR}).
+  --force   Also stop and remove currently running rosbox-managed containers
+  --all     Also run 'docker image prune -f' to reclaim dangling image layers
+EOF
+        return 0
+        ;;
+      *)
+        echo "[ERROR] Unknown option for 'clean': $1" >&2
+        exit 1
+        ;;
+    esac
+  done
+
+  echo ">>> Cleaning rosbox-managed containers..."
+  if [[ "${clean_force}" == "true" ]]; then
+    remove_managed_containers all
+  else
+    remove_managed_containers stopped
+  fi
+
+  if [[ -d "${PROJECTS_STATE_DIR}" ]]; then
+    echo ">>> Removing shim state directory: ${PROJECTS_STATE_DIR}"
+    rm -rf "${PROJECTS_STATE_DIR}"
+  else
+    echo ">>> Shim state directory does not exist: ${PROJECTS_STATE_DIR}"
+  fi
+
+  if [[ "${clean_all}" == "true" ]]; then
+    if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+      echo ">>> Pruning dangling Docker image layers..."
+      docker image prune -f
+    else
+      echo "[WARN] Docker daemon not reachable; skipping image prune."
+    fi
+  fi
+
+  echo ">>> Clean complete."
+}
+
+cmd_doctor() {
+  local do_fix=false
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --fix)
+        do_fix=true
+        shift
+        ;;
+      -h|--help)
+        cat <<EOF
+Usage: rosbox doctor [--fix]
+
+Check local environment prerequisites for ros2-devbox.
+  --fix   Install missing VS Code host bridge extensions automatically
+EOF
+        return 0
+        ;;
+      *)
+        echo "[ERROR] Unknown option for 'doctor': $1" >&2
+        exit 1
+        ;;
+    esac
+  done
+
+  local failures=0
+  local warnings=0
+
+  echo ">>> rosbox doctor (v${VERSION})"
+  echo "    Host arch:    $(uname -s)/$(uname -m)"
+  echo "    Install root: ${REPO_ROOT}"
+  echo "    State dir:    ${STATE_DIR}"
+  echo ""
+
+  # 1. git
+  if command -v git >/dev/null 2>&1; then
+    echo "[OK]   git: $(git --version)"
+  else
+    echo "[FAIL] git: not found in PATH"
+    failures=$((failures + 1))
+  fi
+
+  # 2. python3
+  if command -v python3 >/dev/null 2>&1; then
+    echo "[OK]   python3: $(python3 --version 2>&1)"
+  else
+    echo "[FAIL] python3: not found in PATH"
+    failures=$((failures + 1))
+  fi
+
+  # 3. docker CLI & daemon
+  local docker_ready=false
+  if ! command -v docker >/dev/null 2>&1; then
+    echo "[FAIL] docker: CLI not found in PATH"
+    failures=$((failures + 1))
+  elif ! docker info >/dev/null 2>&1; then
+    echo "[FAIL] docker: daemon is not reachable (start Docker Desktop / dockerd)"
+    failures=$((failures + 1))
+  else
+    docker_ready=true
+    echo "[OK]   docker: $(docker --version)"
+  fi
+
+  # 4. VS Code CLI & 3 host extensions
+  local required_exts=(
+    "ms-vscode-remote.remote-containers"
+    "ms-vscode-remote.remote-ssh"
+    "ms-azuretools.vscode-docker"
+  )
+  if ! command -v code >/dev/null 2>&1; then
+    echo "[WARN] code: VS Code CLI not found in PATH (needed for 'rosbox open')"
+    echo "       Fix: VS Code -> Cmd+Shift+P -> Shell Command: Install 'code' command in PATH"
+    warnings=$((warnings + 1))
+  else
+    echo "[OK]   code: $(command -v code)"
+    local installed_exts
+    installed_exts="$(code --list-extensions 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)"
+    local missing_exts=()
+    local ext ext_lc
+    for ext in "${required_exts[@]}"; do
+      ext_lc="$(printf "%s" "${ext}" | tr '[:upper:]' '[:lower:]')"
+      if ! printf "%s\n" "${installed_exts}" | grep -Fxq "${ext_lc}"; then
+        missing_exts+=("${ext}")
+      fi
+    done
+
+    if [[ ${#missing_exts[@]} -gt 0 && "${do_fix}" == "true" ]]; then
+      echo ">>> [--fix] Installing missing VS Code host extensions..."
+      if [[ -x "${HOST_EXT_SCRIPT}" ]]; then
+        "${HOST_EXT_SCRIPT}"
+      else
+        for ext in "${missing_exts[@]}"; do
+          code --install-extension "${ext}" --force
+        done
+      fi
+      installed_exts="$(code --list-extensions 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)"
+      missing_exts=()
+      for ext in "${required_exts[@]}"; do
+        ext_lc="$(printf "%s" "${ext}" | tr '[:upper:]' '[:lower:]')"
+        if ! printf "%s\n" "${installed_exts}" | grep -Fxq "${ext_lc}"; then
+          missing_exts+=("${ext}")
+        fi
+      done
+    fi
+
+    if [[ ${#missing_exts[@]} -eq 0 ]]; then
+      echo "[OK]   VS Code host extensions: all 3 bridge extensions installed"
+    else
+      echo "[WARN] VS Code host extensions missing: ${missing_exts[*]}"
+      echo "       Fix: rosbox doctor --fix"
+      warnings=$((warnings + 1))
+    fi
+  fi
+
+  # 5. SSH_AUTH_SOCK
+  if [[ -n "${SSH_AUTH_SOCK:-}" && -S "${SSH_AUTH_SOCK}" ]]; then
+    echo "[OK]   SSH_AUTH_SOCK: ${SSH_AUTH_SOCK}"
+  elif [[ -n "${SSH_AUTH_SOCK:-}" ]]; then
+    echo "[WARN] SSH_AUTH_SOCK is set (${SSH_AUTH_SOCK}) but socket does not exist"
+    warnings=$((warnings + 1))
+  else
+    echo "[WARN] SSH_AUTH_SOCK: not set (optional; needed for Git SSH forwarding inside containers)"
+    warnings=$((warnings + 1))
+  fi
+
+  # 6. Local rosbox image
+  if [[ "${docker_ready}" == "true" ]]; then
+    if docker image inspect "${DEV_IMAGE}" >/dev/null 2>&1; then
+      echo "[OK]   rosbox image: ${DEV_IMAGE} (present locally)"
+    else
+      echo "[WARN] rosbox image: ${DEV_IMAGE} not found locally"
+      echo "       Fix: docker pull ${DEV_IMAGE}  (or: rosbox build --all)"
+      warnings=$((warnings + 1))
+    fi
+  else
+    echo "[WARN] rosbox image: skipped check (Docker daemon unavailable)"
+    warnings=$((warnings + 1))
+  fi
+
+  echo ""
+  echo ">>> Summary: ${failures} failure(s), ${warnings} warning(s)."
+  if [[ ${failures} -gt 0 ]]; then
+    return 1
+  fi
+  return 0
+}
+
+cmd_uninstall() {
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -h|--help)
+        cat <<EOF
+Usage: rosbox uninstall
+
+Remove stopped rosbox-managed containers, shim state (${STATE_DIR}),
+CLI symlink (${ROSBOX_BIN_DIR}/rosbox), and install directory (${ROSBOX_HOME}).
+Safety guard: aborts before deleting anything if running from a dev checkout
+(REPO_ROOT != ROSBOX_HOME) or if target paths are unsafe.
+EOF
+        return 0
+        ;;
+      *)
+        echo "[ERROR] Unknown option for 'uninstall': $1" >&2
+        exit 1
+        ;;
+    esac
+  done
+
+  # Pre-flight safety checks BEFORE deleting anything
+  local repo_real home_real rosbox_home_real state_real
+  repo_real="$(resolve_realpath "${REPO_ROOT}")"
+  home_real="$(resolve_realpath "${HOME}")"
+
+  if [[ -e "${ROSBOX_HOME}" ]]; then
+    rosbox_home_real="$(resolve_realpath "${ROSBOX_HOME}")"
+    if [[ "${repo_real}" != "${rosbox_home_real}" ]]; then
+      echo "[ERROR] Safety guard: running from dev checkout '${repo_real}', which differs from ROSBOX_HOME ('${rosbox_home_real}')." >&2
+      echo "        Refusing to uninstall from a dev checkout. Run the installed '${ROSBOX_BIN_DIR}/rosbox uninstall' instead." >&2
+      exit 1
+    fi
+    if [[ -z "${rosbox_home_real}" || "${rosbox_home_real}" == "/" || "${rosbox_home_real}" == "${home_real}" ]]; then
+      echo "[ERROR] Safety guard: refusing to delete unsafe ROSBOX_HOME '${rosbox_home_real}'." >&2
+      exit 1
+    fi
+  else
+    rosbox_home_real=""
+  fi
+
+  if [[ -d "${STATE_DIR}" ]]; then
+    state_real="$(resolve_realpath "${STATE_DIR}")"
+    if [[ -z "${state_real}" || "${state_real}" == "/" || "${state_real}" == "${home_real}" ]]; then
+      echo "[ERROR] Safety guard: refusing to delete unsafe STATE_DIR '${state_real}'." >&2
+      exit 1
+    fi
+  else
+    state_real=""
+  fi
+
+  echo ">>> Uninstalling ros2-devbox..."
+
+  # 1. Stopped managed containers
+  remove_managed_containers stopped
+
+  # 2. State dir
+  if [[ -n "${state_real}" && -d "${state_real}" ]]; then
+    echo "  -> Removing state directory: ${state_real}"
+    rm -rf "${state_real}"
+  fi
+
+  # 3. Bin symlink
+  local bin_link="${ROSBOX_BIN_DIR}/rosbox"
+  if [[ -L "${bin_link}" ]]; then
+    echo "  -> Removing CLI symlink: ${bin_link}"
+    rm -f "${bin_link}"
+  elif [[ -e "${bin_link}" ]]; then
+    echo "[WARN] ${bin_link} exists and is not a symlink; leaving it untouched."
+  fi
+
+  # 4. Install dir
+  if [[ -n "${rosbox_home_real}" && -e "${rosbox_home_real}" ]]; then
+    echo "  -> Removing install directory: ${rosbox_home_real}"
+    rm -rf "${rosbox_home_real}"
+  fi
+
+  echo ">>> Uninstall complete."
+}
+
+cmd_test() {
+  if [[ ! -x "${TEST_SCRIPT}" ]]; then
+    echo "[ERROR] Test script not found or not executable: ${TEST_SCRIPT}" >&2
+    exit 1
+  fi
+  "${TEST_SCRIPT}" "$@"
+}
+
+# ------------------------------------------------------------------------------
+# Dispatch
+# ------------------------------------------------------------------------------
+
+subcmd="${1:-help}"
+if [[ $# -gt 0 ]]; then
+  shift
+fi
+
+case "${subcmd}" in
+  open)
+    cmd_open "$@"
+    ;;
+  shell)
+    cmd_shell "$@"
+    ;;
+  init)
+    cmd_init "$@"
+    ;;
+  update)
+    cmd_update "$@"
+    ;;
+  build)
+    cmd_build "$@"
+    ;;
+  test)
+    cmd_test "$@"
+    ;;
+  ls)
+    cmd_ls "$@"
+    ;;
+  clean)
+    cmd_clean "$@"
+    ;;
+  doctor)
+    cmd_doctor "$@"
+    ;;
+  uninstall)
+    cmd_uninstall "$@"
+    ;;
+  --version|-v|version)
+    echo "rosbox ${VERSION}"
+    ;;
+  help|-h|--help)
+    cmd_usage
+    ;;
+  *)
+    echo "[ERROR] Unknown command: ${subcmd}" >&2
+    echo "" >&2
+    cmd_usage >&2
+    exit 1
+    ;;
+esac
