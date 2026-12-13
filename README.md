@@ -91,6 +91,7 @@ ros2-devbox/
 ## 深入文档
 
 - [项目设计文档](docs/design.md)：设计目的、目录结构与职责、解耦设计原因及快速使用方式。
+- [容器内 VSCode 插件清单与评估](docs/vscode-extensions.md)：全量 13 个容器内插件的作用说明、P0/P1/P2 必要性分级与精简建议。
 - [架构设计与环境边界](docs/architecture.md)：四层职责划分、双架构构建、零侵入垫片机制与内网离线适配。
 - [VSCode 插件体系与实战技巧](docs/plugins-and-tips.md)：`clangd` 选型、大仓排除配置、GDB 调试、AI 合规建议与配置同步。
 - [常用快捷键速查](docs/shortcuts.md)：macOS 与 Linux / Windows 键位对照及 CLion 迁移建议。
