@@ -73,6 +73,7 @@ ros2-devbox/
    - **不打进镜像**：改 `settings.json` / `tasks.json` / `launch.json` 即刻生效，无需重打 Docker 镜像。
    - **不直接读写挂载仓库内的 `vscode/`**：避免容器内插件或用户微调配置改脏 `~/.local/share/ros2-devbox` 的 Git 工作区，保证 `rosbox update`（`git pull --ff-only`）始终成功。
    - **按项目拷贝到 shim 再挂载**：`rosbox open` 会将 `vscode/*` 拷贝到 `~/.local/state/rosbox/projects/<slug>/.vscode/`（已存在则保留用户修改）再挂载到 `/workspace/.vscode`，每个项目可独立微调 `launch.json` 的调试目标，同时保持业务仓零污染，`rosbox clean` 可统一清理。
+   - **共享插件缓存卷加速启动**：通过命名卷 `rosbox-vscode-extensions` 持久化挂载 `/home/develop/.vscode-server/extensions`，全机所有项目只需首次下载安装一次容器内插件，后续新建项目或重建容器均可秒开复用。
 4. **`workspace.mk` 归属 `docker/` + 根目录白名单 `.dockerignore`**
    - `workspace.mk` 仅在容器内运行，与 `Dockerfile.develop` 强绑定，放在 `docker/` 后 CI 的 `docker/**` 路径监听天然覆盖，不会漏触发构建。
    - 根目录 `.dockerignore` 采用白名单模式（先 `*` 忽略全部，再仅放行 `docker/`），修改 `README.md`、`bin/rosbox`、`vscode/`、`scripts/` 或 `src/` 均不会导致镜像构建缓存失效，镜像保持 100% 纯工具化（容器内 `/workspace/src` 初始为空，业务或示例源码完全通过挂载进入）。

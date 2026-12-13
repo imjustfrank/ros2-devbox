@@ -184,6 +184,7 @@ parsed = json.loads(rendered)
 assert parsed["workspaceFolder"] == "/workspace", parsed["workspaceFolder"]
 assert "target=/workspace/src/demo project" in parsed["workspaceMount"], parsed["workspaceMount"]
 assert any("target=/workspace/.vscode" in m for m in parsed.get("mounts", [])), parsed.get("mounts")
+assert any("target=/home/develop/.vscode-server/extensions" in m for m in parsed.get("mounts", [])), parsed.get("mounts")
 
 # 校验内置示例包 package.xml（若仍存在）
 example_xml = root / "src/example_cpp/package.xml"
@@ -233,10 +234,11 @@ fi
 docker run --rm "${DEV_IMAGE}" bash -c "
   set -eo pipefail
 
-  # 1. 验证容器预置 /workspace/Makefile 与空的 /workspace/src（不混入任何写死源码）
+  # 1. 验证容器预置 /workspace/Makefile、空的 /workspace/src 以及可写的扩展缓存目录
   test -f /workspace/Makefile || { echo '[FAIL] 缺失 /workspace/Makefile' >&2; exit 1; }
   test -d /workspace/src || { echo '[FAIL] 缺失 /workspace/src' >&2; exit 1; }
   test -z \"\$(ls -A /workspace/src)\" || { echo '[FAIL] 镜像内 /workspace/src 应为空目录，实际包含: '\$(ls -A /workspace/src) >&2; exit 1; }
+  test -d /home/develop/.vscode-server/extensions && test -w /home/develop/.vscode-server/extensions || { echo '[FAIL] /home/develop/.vscode-server/extensions 不可写' >&2; exit 1; }
 
   # 2. 验证非交互 shell 无需手动 source 即可找到 ros2、ccache 软链与 ldconfig
   command -v ros2 >/dev/null 2>&1 || { echo '[FAIL] 非交互 shell PATH 缺失 ros2' >&2; exit 1; }

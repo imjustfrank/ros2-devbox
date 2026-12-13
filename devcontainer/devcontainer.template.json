@@ -5,7 +5,8 @@
   "workspaceFolder": "/workspace",
   "workspaceMount": "source={{HOST_PROJECT_DIR}},target=/workspace/src/{{PROJECT_NAME}},type=bind,consistency=delegated",
   "mounts": [
-    "source={{VSCODE_CONFIG_DIR}},target=/workspace/.vscode,type=bind,consistency=delegated"
+    "source={{VSCODE_CONFIG_DIR}},target=/workspace/.vscode,type=bind,consistency=delegated",
+    "source=rosbox-vscode-extensions,target=/home/develop/.vscode-server/extensions,type=volume"
   ],
   "runArgs": [
     "--label=rosbox.managed=true",
@@ -31,7 +32,8 @@
         "eamodio.gitlens",
         "mhutchie.git-graph",
         "usernamehw.errorlens",
-        "gruntfuggly.todo-tree"
+        "gruntfuggly.todo-tree",
+        "LeonKohli.snapsource"
       ]
     }
   }

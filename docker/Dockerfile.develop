@@ -35,7 +35,8 @@ USER ${USERNAME}
 WORKDIR /workspace
 
 # 预置通用 ROS 2 工作区骨架（仅放 Makefile 与空 src/ 目录，具体项目由 rosbox open 挂载进来）
-RUN mkdir -p /workspace/src
+# 同时预建 .vscode-server/extensions 目录，确保挂载共享插件缓存卷时自动继承 develop 权限
+RUN mkdir -p /workspace/src /home/${USERNAME}/.vscode-server/extensions
 COPY --chown=${USERNAME}:${USERNAME} docker/workspace.mk /workspace/Makefile
 
 # 自动加载工作区构建产物环境变量（编过即生效，未编译时返回 0）
