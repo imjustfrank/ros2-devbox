@@ -17,7 +17,7 @@
 确保本机已安装 Docker（macOS 推荐 [OrbStack](https://orbstack.dev/)）与 VSCode，然后执行：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/imjustfrank/ros2-devbox/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/imjustfrank/ros2-devbox/main/scripts/install.sh | bash
 ```
 
 安装完成后可运行 `rosbox doctor` 校验 Docker、VSCode 桥梁插件与镜像就绪状态。
@@ -25,7 +25,7 @@ curl -fsSL https://raw.githubusercontent.com/imjustfrank/ros2-devbox/main/instal
 ### 2. 打开任意 ROS 2 / C++ 项目
 
 ```bash
-# 零侵入打开本地单包或多包仓库（默认当前目录）
+# 零侵入打开本地单包或多包仓库（不传路径时默认打开内置示例 src/example_cpp）
 rosbox open /path/to/your-project
 ```
 
@@ -49,7 +49,7 @@ rosbox update
 
 | 命令 | 说明 |
 | :--- | :--- |
-| `rosbox open [dir]` | 将指定目录映射到容器 `/workspace/src/<目录名>` 并以零侵入 DevContainer 模式在 VSCode 中打开（默认当前目录） |
+| `rosbox open [dir]` | 将指定目录映射到容器 `/workspace/src/<目录名>` 并以零侵入 DevContainer 模式在 VSCode 中打开（默认 `ros2-devbox/src/example_cpp`） |
 | `rosbox update` | 更新本地 `ros2-devbox` 并拉取 GHCR 最新镜像 |
 | `rosbox build [--all]` | 本地构建 `rosbox:humble`（底座缺失时自动构建 `rosbox-base:humble`；`--all` 强制全量构建） |
 | `rosbox ls` | 查看当前由 `rosbox` 管理的容器与镜像状态 |
@@ -76,17 +76,21 @@ flowchart LR
 
 ```text
 ros2-devbox/
-├── install.sh           # 一键安装入口脚本
+├── Makefile             # 宿主机统一入口（make install / image / open / test / doctor）
+├── .dockerignore        # 白名单模式，仅放行镜像构建所需文件，防止缓存失效
 ├── bin/                 # rosbox 主 CLI 可执行脚本
-├── docker/              # Dockerfile.base、Dockerfile.develop、通用工作区 Makefile 与内置测试包 example_cpp
-├── config/              # devcontainer.template.json（零侵入垫片配置模板）
-├── scripts/             # 本地构建（build_image.sh）、自测（test.sh）与宿主机插件初始化脚本
+├── docker/              # 镜像定义与容器内骨架（Dockerfile.base、Dockerfile.develop、workspace.mk）
+├── devcontainer/        # 容器启动配置与插件清单（devcontainer.template.json）
+├── vscode/              # VSCode 编辑器配置（settings.json / tasks.json / launch.json）
+├── scripts/             # 宿主机侧脚本集中管理（install / build_image / install_host_extensions / test）
+├── src/                 # 内置验证用 ROS 2 示例源码（example_cpp）
 ├── .github/             # GitHub Actions 多架构镜像自动构建发布流水线
-└── docs/                # 架构设计、插件实践、快捷键与排障文档
+└── docs/                # 项目设计、架构边界、插件实践、快捷键与排障文档
 ```
 
 ## 深入文档
 
+- [项目设计文档](docs/design.md)：设计目的、目录结构与职责、解耦设计原因及快速使用方式。
 - [架构设计与环境边界](docs/architecture.md)：四层职责划分、双架构构建、零侵入垫片机制与内网离线适配。
 - [VSCode 插件体系与实战技巧](docs/plugins-and-tips.md)：`clangd` 选型、大仓排除配置、GDB 调试、AI 合规建议与配置同步。
 - [常用快捷键速查](docs/shortcuts.md)：macOS 与 Linux / Windows 键位对照及 CLion 迁移建议。

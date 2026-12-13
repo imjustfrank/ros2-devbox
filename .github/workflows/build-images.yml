@@ -6,6 +6,7 @@ on:
       - main
     paths:
       - "docker/**"
+      - ".dockerignore"
       - ".github/workflows/build-images.yml"
   workflow_dispatch:
     inputs:
@@ -88,7 +89,7 @@ jobs:
         if: steps.check_base.outputs.should_build_base == 'true'
         uses: docker/build-push-action@v6
         with:
-          context: ./docker
+          context: .
           file: ./docker/Dockerfile.base
           platforms: linux/amd64,linux/arm64
           push: true
@@ -107,7 +108,7 @@ jobs:
       - name: Build local amd64 rosbox for smoke test before publishing
         uses: docker/build-push-action@v6
         with:
-          context: ./docker
+          context: .
           file: ./docker/Dockerfile.develop
           platforms: linux/amd64
           load: true
@@ -124,7 +125,7 @@ jobs:
       - name: Build and push rosbox (multi-arch)
         uses: docker/build-push-action@v6
         with:
-          context: ./docker
+          context: .
           file: ./docker/Dockerfile.develop
           platforms: linux/amd64,linux/arm64
           push: true

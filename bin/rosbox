@@ -25,7 +25,8 @@ BASE_IMAGE="${ROSBOX_BASE_IMAGE:-ghcr.io/imjustfrank/rosbox-base:humble}"
 DEV_IMAGE="${ROSBOX_IMAGE:-ghcr.io/imjustfrank/rosbox:humble}"
 LABEL_SCOPE="${ROSBOX_LABEL_SCOPE:-}"
 
-TEMPLATE_DEVCONTAINER="${REPO_ROOT}/config/devcontainer.template.json"
+TEMPLATE_DEVCONTAINER="${REPO_ROOT}/devcontainer/devcontainer.template.json"
+VSCODE_CONFIG_TEMPLATE_DIR="${REPO_ROOT}/vscode"
 BUILD_SCRIPT="${REPO_ROOT}/scripts/build_image.sh"
 HOST_EXT_SCRIPT="${REPO_ROOT}/scripts/install_host_extensions.sh"
 
@@ -193,18 +194,36 @@ remove_managed_containers() {
   fi
 }
 
+sync_shim_vscode_config() {
+  local src_dir="$1"
+  local dst_dir="$2"
+
+  mkdir -p "${dst_dir}"
+  if [[ -d "${src_dir}" ]]; then
+    local cfg_file base_name
+    for cfg_file in "${src_dir}"/*; do
+      [[ -f "${cfg_file}" ]] || continue
+      base_name="$(basename "${cfg_file}")"
+      if [[ ! -e "${dst_dir}/${base_name}" ]]; then
+        cp "${cfg_file}" "${dst_dir}/${base_name}"
+      fi
+    done
+  fi
+}
+
 render_shim_devcontainer() {
   local template_file="$1"
   local output_file="$2"
   local project_name="$3"
   local image="$4"
   local host_project_dir="$5"
+  local vscode_config_dir="$6"
 
   mkdir -p "$(dirname "${output_file}")"
   python3 -c '
 import json, sys
 
-template_path, output_path, project_name, image, host_project_dir = sys.argv[1:6]
+template_path, output_path, project_name, image, host_project_dir, vscode_config_dir = sys.argv[1:7]
 
 def json_escape(val):
     return json.dumps(val)[1:-1]
@@ -216,13 +235,14 @@ replacements = {
     "{{PROJECT_NAME}}": json_escape(project_name),
     "{{IMAGE}}": json_escape(image),
     "{{HOST_PROJECT_DIR}}": json_escape(host_project_dir),
+    "{{VSCODE_CONFIG_DIR}}": json_escape(vscode_config_dir),
 }
 for k, v in replacements.items():
     content = content.replace(k, v)
 
 with open(output_path, "w", encoding="utf-8") as f:
     f.write(content)
-' "${template_file}" "${output_file}" "${project_name}" "${image}" "${host_project_dir}"
+' "${template_file}" "${output_file}" "${project_name}" "${image}" "${host_project_dir}" "${vscode_config_dir}"
 }
 
 # ------------------------------------------------------------------------------
@@ -237,7 +257,7 @@ Usage:
   rosbox <command> [options]
 
 Commands:
-  open [dir] [--dry-run]       Mount [dir] into /workspace/src/<name> and open in VS Code (default: .)
+  open [dir] [--dry-run]       Mount [dir] into /workspace/src/<name> and open in VS Code (default: ros2-devbox/src/example_cpp)
   update [--build]             Update rosbox repo and pull (or --build) develop image
   build [args...]              Build local rosbox Docker images (passes to build_image.sh)
   ls                           List rosbox-managed containers and local rosbox images
@@ -269,7 +289,7 @@ cmd_open() {
         cat <<EOF
 Usage: rosbox open [dir] [--dry-run]
 
-Open [dir] (default: current directory) in VS Code Dev Container.
+Open [dir] (default: ${REPO_ROOT}/src/example_cpp) in VS Code Dev Container.
   - If <dir>/.devcontainer/devcontainer.json exists, opens <dir> directly.
   - Otherwise generates a zero-intrusion shim under ${PROJECTS_STATE_DIR}/<slug>.
 
@@ -294,7 +314,7 @@ EOF
     esac
   done
 
-  target_dir="${target_dir:-.}"
+  target_dir="${target_dir:-${REPO_ROOT}/src/example_cpp}"
   if [[ ! -d "${target_dir}" ]]; then
     echo "[ERROR] Directory does not exist: ${target_dir}" >&2
     exit 1
@@ -337,7 +357,7 @@ EOF
       echo "[ERROR] Dev Container template not found: ${TEMPLATE_DEVCONTAINER}" >&2
       exit 1
     fi
-    local slug project_name shim_devcontainer
+    local slug project_name shim_devcontainer shim_vscode_dir
     slug="$(compute_slug "${abs_dir}")"
     project_name="$(basename "${abs_dir}")"
     if [[ -z "${project_name}" || "${project_name}" == "/" ]]; then
@@ -346,13 +366,18 @@ EOF
     mount_target="/workspace/src/${project_name}"
     shim_dir="${PROJECTS_STATE_DIR}/${slug}"
     shim_devcontainer="${shim_dir}/.devcontainer/devcontainer.json"
+    shim_vscode_dir="${shim_dir}/.vscode"
+
+    sync_shim_vscode_config "${VSCODE_CONFIG_TEMPLATE_DIR}" "${shim_vscode_dir}"
+    shim_vscode_dir="$(resolve_realpath "${shim_vscode_dir}")"
 
     render_shim_devcontainer \
       "${TEMPLATE_DEVCONTAINER}" \
       "${shim_devcontainer}" \
       "${project_name}" \
       "${DEV_IMAGE}" \
-      "${abs_dir}"
+      "${abs_dir}" \
+      "${shim_vscode_dir}"
 
     shim_dir="$(resolve_realpath "${shim_dir}")"
     folder_to_open="${shim_dir}"

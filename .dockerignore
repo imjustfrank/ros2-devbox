@@ -1,0 +1,8 @@
+# 白名单模式：仅放行 Docker 镜像构建所需文件，
+# 避免修改 README / bin / vscode / scripts / src 导致镜像构建缓存失效。
+*
+
+!docker/
+!docker/Dockerfile.base
+!docker/Dockerfile.develop
+!docker/workspace.mk

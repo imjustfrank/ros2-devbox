@@ -5,7 +5,7 @@ set -euo pipefail
 # Unified local Docker image builder and stale container/layer cleaner for rosbox.
 #   - Builds ghcr.io/imjustfrank/rosbox-base:<tag> (docker/Dockerfile.base)
 #   - Builds ghcr.io/imjustfrank/rosbox:<tag>      (docker/Dockerfile.develop)
-#   - Context for both builds is ${REPO_ROOT}/docker (no workspace COPY).
+#   - Context for both builds is ${REPO_ROOT} (filtered by root .dockerignore).
 # ==============================================================================
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -192,11 +192,11 @@ if [[ "${BUILD_BASE}" == "true" ]]; then
     echo "[ERROR] Dockerfile not found: ${DOCKERFILE_BASE}" >&2
     exit 1
   fi
-  echo ">>> [base] Building ${BASE_IMAGE} (context: ${DOCKER_DIR})..."
+  echo ">>> [base] Building ${BASE_IMAGE} (context: ${REPO_ROOT})..."
   docker build \
     -t "${BASE_IMAGE}" \
     -f "${DOCKERFILE_BASE}" \
-    "${DOCKER_DIR}"
+    "${REPO_ROOT}"
 fi
 
 if [[ "${BUILD_DEVELOP}" == "true" ]]; then
@@ -204,12 +204,12 @@ if [[ "${BUILD_DEVELOP}" == "true" ]]; then
     echo "[ERROR] Dockerfile not found: ${DOCKERFILE_DEVELOP}" >&2
     exit 1
   fi
-  echo ">>> [develop] Building ${DEV_IMAGE} (BASE_IMAGE=${BASE_IMAGE}, context: ${DOCKER_DIR})..."
+  echo ">>> [develop] Building ${DEV_IMAGE} (BASE_IMAGE=${BASE_IMAGE}, context: ${REPO_ROOT})..."
   docker build \
     --build-arg "BASE_IMAGE=${BASE_IMAGE}" \
     -t "${DEV_IMAGE}" \
     -f "${DOCKERFILE_DEVELOP}" \
-    "${DOCKER_DIR}"
+    "${REPO_ROOT}"
 fi
 
 if [[ "${CLEAN_OLD}" == "true" ]]; then

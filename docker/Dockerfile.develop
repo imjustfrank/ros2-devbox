@@ -34,10 +34,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 USER ${USERNAME}
 WORKDIR /workspace
 
-# 预置通用 ROS 2 工作区骨架：Makefile 与内置示例包 example_cpp（方便当前阶段直接测试，后续稳定后可移除）
+# 预置通用 ROS 2 工作区骨架（仅放 Makefile 与空 src/ 目录，具体项目由 rosbox open 挂载进来）
 RUN mkdir -p /workspace/src
-COPY --chown=${USERNAME}:${USERNAME} Makefile /workspace/Makefile
-COPY --chown=${USERNAME}:${USERNAME} example_cpp /workspace/src/example_cpp
+COPY --chown=${USERNAME}:${USERNAME} docker/workspace.mk /workspace/Makefile
 
 # 自动加载工作区构建产物环境变量（编过即生效，未编译时返回 0）
 RUN echo 'if [ -f /workspace/install/setup.bash ]; then source /workspace/install/setup.bash; fi' >> ~/.bashrc

@@ -119,8 +119,8 @@ fi
 echo ">>> [1/4] 静态校验（Shell / Bash 3.2 兼容 / JSON / YAML / XML / Markdown 链接）..."
 
 SCRIPTS=(
-  "${REPO_ROOT}/install.sh"
   "${REPO_ROOT}/bin/rosbox"
+  "${REPO_ROOT}/scripts/install.sh"
   "${REPO_ROOT}/scripts/build_image.sh"
   "${REPO_ROOT}/scripts/install_host_extensions.sh"
   "${REPO_ROOT}/scripts/test.sh"
@@ -134,8 +134,8 @@ python3 -c '
 import pathlib, re, sys
 root = pathlib.Path(sys.argv[1])
 scripts = [
-    root / "install.sh",
     root / "bin/rosbox",
+    root / "scripts/install.sh",
     root / "scripts/build_image.sh",
     root / "scripts/install_host_extensions.sh",
     root / "scripts/test.sh",
@@ -162,10 +162,14 @@ import xml.etree.ElementTree as ET
 
 root = pathlib.Path(sys.argv[1])
 
-tpl_text = (root / "config/devcontainer.template.json").read_text(encoding="utf-8")
+tpl_text = (root / "devcontainer/devcontainer.template.json").read_text(encoding="utf-8")
 json.loads(tpl_text)
 
-# 验证 template 替换后（含带空格路径）为合法 JSON 且挂载到 /workspace/src/<name>
+# 校验 vscode/ 下所有 JSON 配置文件语法合法
+for vf in sorted((root / "vscode").glob("*.json")):
+    json.loads(vf.read_text(encoding="utf-8"))
+
+# 验证 template 替换后（含带空格路径）为合法 JSON 且挂载到 /workspace/src/<name> 与 /workspace/.vscode
 def jesc(s):
     return json.dumps(s)[1:-1]
 rendered = tpl_text
@@ -173,14 +177,16 @@ for k, v in [
     ("{{PROJECT_NAME}}", jesc("demo project")),
     ("{{IMAGE}}", jesc("ghcr.io/imjustfrank/rosbox:humble")),
     ("{{HOST_PROJECT_DIR}}", jesc("/tmp/my demo project")),
+    ("{{VSCODE_CONFIG_DIR}}", jesc("/tmp/shim/.vscode")),
 ]:
     rendered = rendered.replace(k, v)
 parsed = json.loads(rendered)
 assert parsed["workspaceFolder"] == "/workspace", parsed["workspaceFolder"]
 assert "target=/workspace/src/demo project" in parsed["workspaceMount"], parsed["workspaceMount"]
+assert any("target=/workspace/.vscode" in m for m in parsed.get("mounts", [])), parsed.get("mounts")
 
 # 校验内置示例包 package.xml（若仍存在）
-example_xml = root / "docker/example_cpp/package.xml"
+example_xml = root / "src/example_cpp/package.xml"
 if example_xml.exists():
     ET.parse(example_xml)
 
@@ -227,9 +233,10 @@ fi
 docker run --rm "${DEV_IMAGE}" bash -c "
   set -eo pipefail
 
-  # 1. 验证容器预置 /workspace/Makefile 与 /workspace/src
+  # 1. 验证容器预置 /workspace/Makefile 与空的 /workspace/src（不混入任何写死源码）
   test -f /workspace/Makefile || { echo '[FAIL] 缺失 /workspace/Makefile' >&2; exit 1; }
   test -d /workspace/src || { echo '[FAIL] 缺失 /workspace/src' >&2; exit 1; }
+  test -z \"\$(ls -A /workspace/src)\" || { echo '[FAIL] 镜像内 /workspace/src 应为空目录，实际包含: '\$(ls -A /workspace/src) >&2; exit 1; }
 
   # 2. 验证非交互 shell 无需手动 source 即可找到 ros2、ccache 软链与 ldconfig
   command -v ros2 >/dev/null 2>&1 || { echo '[FAIL] 非交互 shell PATH 缺失 ros2' >&2; exit 1; }
@@ -283,10 +290,10 @@ fi
 # [3/4] 容器内置通用 Makefile + 宿主机单包挂载到 /workspace/src/<name> 验证
 # ------------------------------------------------------------------------------
 echo ">>> [3/4] /workspace 通用 Makefile 编译与宿主机零污染挂载验证..."
-if [[ -d "${REPO_ROOT}/docker/example_cpp" ]]; then
+if [[ -d "${REPO_ROOT}/src/example_cpp" ]]; then
   # 验证直接挂载宿主机单包目录到 /workspace/src/example_cpp 后，在 /workspace 执行 make & make test，且宿主机零产物污染
   HOST_PKG_DIR="${TMP_ROOT}/example_cpp"
-  cp -a "${REPO_ROOT}/docker/example_cpp" "${HOST_PKG_DIR}"
+  cp -a "${REPO_ROOT}/src/example_cpp" "${HOST_PKG_DIR}"
   chmod -R a+rX "${TMP_ROOT}"
 
   docker run --rm \
@@ -311,7 +318,7 @@ if [[ -d "${REPO_ROOT}/docker/example_cpp" ]]; then
   done
   echo "  [OK] 宿主机单包挂载至 /workspace/src/example_cpp 后 make / make test / ldd 通过，且宿主机零产物污染。"
 else
-  echo "  [SKIP] docker/example_cpp 已移除，跳过内置示例包编译验证。"
+  echo "  [SKIP] src/example_cpp 已移除，跳过内置示例包编译验证。"
 fi
 
 # ------------------------------------------------------------------------------
@@ -332,13 +339,16 @@ git -C "${SANDBOX_ORIGIN}" -c user.name=rosbox-test -c user.email=test@example.c
 HOME="${SANDBOX_HOME}" \
 ROSBOX_REPO_URL="${SANDBOX_ORIGIN}" \
 ROSBOX_SKIP_VSCODE_EXT=1 \
-  bash "${REPO_ROOT}/install.sh" >/dev/null
+  bash "${REPO_ROOT}/scripts/install.sh" >/dev/null
 
 SANDBOX_CLI="${SANDBOX_HOME}/.local/bin/rosbox"
 test -L "${SANDBOX_CLI}"
 HOME="${SANDBOX_HOME}" "${SANDBOX_CLI}" --version >/dev/null
 HOME="${SANDBOX_HOME}" "${SANDBOX_CLI}" doctor >/dev/null || true
 HOME="${SANDBOX_HOME}" "${SANDBOX_CLI}" ls >/dev/null
+# 验证无参 open 默认指向 ros2-devbox/src/example_cpp
+DEFAULT_OPEN_OUT="$(HOME="${SANDBOX_HOME}" "${SANDBOX_CLI}" open --dry-run)"
+echo "${DEFAULT_OPEN_OUT}" | grep -q "Mount target: /workspace/src/example_cpp"
 HOME="${SANDBOX_HOME}" "${SANDBOX_CLI}" open "${SANDBOX_PROJ}" --dry-run >/dev/null
 
 # 确认零侵入：目标项目目录（含空格路径）内未新增任何文件
@@ -347,14 +357,19 @@ if [[ -n "$(ls -A "${SANDBOX_PROJ}")" ]]; then
   exit 1
 fi
 
-# 确认生成的 shim devcontainer.json 语法合法且挂载至 /workspace/src/<项目名>
-SHIM_JSON="$(find "${SANDBOX_HOME}/.local/state/rosbox/projects" -name devcontainer.json | head -n 1)"
+# 确认生成的 shim devcontainer.json 语法合法且挂载至 /workspace/src/<项目名> 与 /workspace/.vscode
+SHIM_JSON="$(find "${SANDBOX_HOME}/.local/state/rosbox/projects" -path '*/dummy-cpp-project-*/.devcontainer/devcontainer.json' | head -n 1)"
 test -f "${SHIM_JSON}"
+SHIM_ROOT="$(cd "$(dirname "${SHIM_JSON}")/.." && pwd)"
+test -f "${SHIM_ROOT}/.vscode/settings.json"
+test -f "${SHIM_ROOT}/.vscode/tasks.json"
+test -f "${SHIM_ROOT}/.vscode/launch.json"
 python3 -c '
 import json, sys
 cfg = json.load(open(sys.argv[1], encoding="utf-8"))
 assert cfg["workspaceFolder"] == "/workspace", cfg["workspaceFolder"]
 assert "target=/workspace/src/dummy cpp project" in cfg["workspaceMount"], cfg["workspaceMount"]
+assert any("target=/workspace/.vscode" in m for m in cfg.get("mounts", [])), cfg.get("mounts")
 ' "${SHIM_JSON}"
 
 # 确认 uninstall 拒绝未知参数，不会误删

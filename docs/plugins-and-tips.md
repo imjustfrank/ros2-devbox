@@ -10,7 +10,7 @@
 
 - **语言服务与补全底座：`clangd`（主力）vs Microsoft `C/C++`**
   - 强烈推荐以 **`clangd`** (`llvm-vs-code-extensions.vscode-clangd`) 作为唯一 C++ 语义索引与补全引擎。它直接消费编译数据库 `compile_commands.json`，在 C++17/20 复杂模板推导、跨模块大仓跳转与内存占用上显著优于默认 IntelliSense。
-  - 若为了复用 **`cppdbg`** 图形化 GDB 调试适配器而同时安装了 Microsoft `C/C++` (`ms-vscode.cpptools`)，**必须**关闭其 IntelliSense 避免双引擎抢占 CPU 与报错冲突（`ros2-devbox` 的 `config/devcontainer.template.json` 已默认注入该配置）：
+  - 若为了复用 **`cppdbg`** 图形化 GDB 调试适配器而同时安装了 Microsoft `C/C++` (`ms-vscode.cpptools`)，**必须**关闭其 IntelliSense 避免双引擎抢占 CPU 与报错冲突（`ros2-devbox` 的 `vscode/settings.json` 已默认配置）：
 
     ```json
     {
@@ -40,7 +40,7 @@
 
 ### 1.4 AI 辅助开发（合规红线与工具选型）
 
-> **默认不强装**：出于团队合规与账号授权边界考虑，`config/devcontainer.template.json` 默认不强制安装任何 AI 插件；以下工具请结合团队规范按需个人安装。
+> **默认不强装**：出于团队合规与账号授权边界考虑，`devcontainer/devcontainer.template.json` 默认不强制安装任何 AI 插件；以下工具请结合团队规范按需个人安装。
 
 - **精准补全的前提**：AI 对 C++ 模板、头文件依赖与跨文件调用的理解，高度依赖 `clangd` + `compile_commands.json` 提供的准确符号上下文；请先确保工程可正常编译并生成编译数据库。
 - **代码保密红线**：

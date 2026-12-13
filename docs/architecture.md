@@ -20,8 +20,8 @@
 | :--- | :--- | :--- |
 | **Layer 1：宿主机（Host）**<br>基础软件与桥梁插件 | • **基础软件**：VSCode 本体、Docker（macOS 推荐 OrbStack）、Git（管理 SSH Key 与拉仓）<br>• **宿主机 VSCode 仅需 3 个桥梁插件**：<br>&nbsp;&nbsp;1. `Dev Containers` (`ms-vscode-remote.remote-containers`)<br>&nbsp;&nbsp;2. `Remote - SSH` (`ms-vscode-remote.remote-ssh`)<br>&nbsp;&nbsp;3. `Docker` (`ms-azuretools.vscode-docker`) | **严禁**在宿主机手动安装 ROS 2 或折腾多版本 C++ 编译器；个人主题、字体与键位等纯 UI 偏好插件留在宿主机并通过 Settings Sync 同步 |
 | **Layer 2：`Dockerfile.base`**<br>通用基础镜像底座<br>`ghcr.io/imjustfrank/rosbox-base:humble` | • **系统与用户**：Ubuntu 22.04、非 root 的 `develop` 默认用户（避免宿主机挂载文件权限错乱）<br>• **编译与调试**：GCC 11 (`gcc`/`g++`)、CMake 3.28.3、Ninja、`colcon`、`ccache`、`clangd`、`clang-format`、`gdb`<br>• **机器人底座**：ROS 2 Humble 基础环境<br>• **运维排障 CLI**：`git`、`vim`、`tmux`、`ripgrep`、`tree`、`procps` (`ps`/`top`)、`htop`、`psmisc`、`lsof`、`strace`、`file`、`iproute2`、`ping`、`dnsutils`、`nc`、`wget`、`rsync`、`zip`/`unzip`、`jq` | 稳定底座，低频变更；团队统一维护并通过 CI 自动发布至 GHCR，保障基础层缓存命中率 |
-| **Layer 3：`Dockerfile.develop`**<br>纯工具研发与质检层<br>`ghcr.io/imjustfrank/rosbox:humble` | • **代码静态检查与文档**：`clang-tidy`、`include-what-you-use` (`iwyu`)、`libclang-common-13-dev`、`doxygen`<br>• **测试与基准依赖**：`libgtest-dev`（GoogleTest）、`libbenchmark-dev`（Google Benchmark）<br>• **提交规范门禁**：`pre-commit`、`gitlint`<br>• **通用工作区骨架**：预置 `/workspace/Makefile`（封装 `colcon`）与临时自测示例包 `/workspace/src/example_cpp`，**绝不 `COPY` 业务仓库源码** | 继承 `rosbox-base:humble` 构建；开箱满足 [`ros2-cpp-template`](https://github.com/imjustfrank/ros2-cpp-template) 的 `make check` / `asan` / `tsan` / `pre-commit` 全部质检门禁 |
-| **Layer 4：`devcontainer.template.json`**<br>容器内自动安装的 VSCode 插件 | • **C++ 与构建**：`clangd`、`C/C++`（仅用于 `cppdbg` 调试，默认关闭其 IntelliSense）、`CMake Tools`、`Makefile Tools`、`Python`<br>• **机器人与配置**：`ROS 2`（`Ranch-Hand-Robotics.rde-ros-2`）、`YAML`、`XML`<br>• **协作与提效**：`GitLens`、`Git Graph`、`Error Lens`、`Todo Tree`<br>• **可选插件（不默认强装）**：`URDF` 及合规 AI 辅助插件由个人按需安装 | 随 `ros2-devbox` 集中维护；首次进入容器时由 VSCode 自动安装到容器侧，**不在 Dockerfile 中硬编码插件** |
+| **Layer 3：`Dockerfile.develop`**<br>纯工具研发与质检层<br>`ghcr.io/imjustfrank/rosbox:humble` | • **代码静态检查与文档**：`clang-tidy`、`include-what-you-use` (`iwyu`)、`libclang-common-13-dev`、`doxygen`<br>• **测试与基准依赖**：`libgtest-dev`（GoogleTest）、`libbenchmark-dev`（Google Benchmark）<br>• **提交规范门禁**：`pre-commit`、`gitlint`<br>• **通用工作区骨架**：仅预置 `/workspace/Makefile`（封装 `colcon`）与空 `/workspace/src`，**绝不 `COPY` 任何源码** | 继承 `rosbox-base:humble` 构建；开箱满足 [`ros2-cpp-template`](https://github.com/imjustfrank/ros2-cpp-template) 的 `make check` / `asan` / `tsan` / `pre-commit` 全部质检门禁 |
+| **Layer 4：`devcontainer/` 与 `vscode/`**<br>容器内插件与编辑器配置 | • **插件清单（`devcontainer/devcontainer.template.json`）**：`clangd`、`C/C++`（仅用于 `cppdbg` 调试）、`CMake Tools`、`Makefile Tools`、`Python`、`ROS 2`（`Ranch-Hand-Robotics.rde-ros-2`）、`YAML`、`XML`、`GitLens`、`Git Graph`、`Error Lens`、`Todo Tree`<br>• **编辑器配置（`vscode/`）**：`settings.json`（`clangd`、格式化、大仓排除）、`tasks.json`（一键编译/测试/清理）、`launch.json`（GDB Launch/Attach）<br>• **可选插件（不默认强装）**：`URDF` 及合规 AI 辅助插件由个人按需安装 | 随 `ros2-devbox` 集中维护；进入容器时由 VSCode 自动安装插件，并通过垫片目录将 `vscode/` 挂载到 `/workspace/.vscode`，**修改编辑器配置无需重打镜像** |
 
 ## 3. 多架构（`amd64` + `arm64`）原生镜像设计
 
@@ -54,9 +54,9 @@ flowchart TD
 `rosbox` 通过**受管垫片（Shim）机制**解耦“开发环境定义”与“业务代码仓库”：
 
 1. **不写入业务仓库**：执行 `rosbox open /path/to/repo` 时，`rosbox` 不会在目标仓库创建 `.devcontainer/`，也不会把 `build/`、`install/`、`log/` 落到宿主机项目目录。
-2. **统一映射至 `/workspace/src/<目录名>`**：`rosbox` 在本地受管目录中基于 `config/devcontainer.template.json` 为目标路径生成专属垫片配置，自动注入：
+2. **统一映射至 `/workspace/src/<目录名>`**：`rosbox` 在本地受管目录中基于 `devcontainer/devcontainer.template.json` 为目标路径生成专属垫片配置，并将 `vscode/` 拷贝至该项目独立的垫片 `.vscode/` 目录后挂载到 `/workspace/.vscode`，自动注入：
    - 目标代码目录绑定挂载至 `/workspace/src/<目录名>`，VSCode 打开 `/workspace` 即可直接使用镜像内置的通用 `Makefile`（`make` / `make test` / `make clean`）；
-   - `clangd` 自动指向 `/workspace/build` 的编译数据库，并自动排除 `build/`、`install/`、`log/`；
+   - `vscode/settings.json` 自动配置 `clangd` 指向 `/workspace/build`、开启保存格式化并排除 `build/`、`install/`、`log/`；`tasks.json` 与 `launch.json` 提供一键编译与 GDB 调试，且允许每个项目独立微调而不改脏 `ros2-devbox` 仓库；
    - `remoteUser: "develop"` 非 root 身份；
    - GDB 调试必需的 `--cap-add=SYS_PTRACE` 与 `--security-opt seccomp=unconfined`；
    - 宿主机 SSH Agent Forwarding 与 Git 基础配置透传。
