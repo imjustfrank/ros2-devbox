@@ -1,0 +1,109 @@
+<svg xmlns="http://www.w3.org/2000/svg"
+     width="1200" height="380" viewBox="0 0 1200 380"
+     role="img" aria-labelledby="hero-title hero-desc">
+  <title id="hero-title">ros2-devbox — 零侵入 ROS 2 Humble + C++ DevContainer 开发盒子</title>
+  <desc id="hero-desc">宿主机一条 rosbox open 命令即可零侵入拉起多架构 ROS 2 Humble 与 C++17/20 DevContainer，自动挂载代码到 /workspace/src、注入 .vscode 配置并复用共享插件缓存卷。</desc>
+
+  <!-- Outer Canvas -->
+  <rect width="1200" height="380" rx="20" fill="#0D1117"/>
+  <rect x="1" y="1" width="1198" height="378" rx="19" fill="none" stroke="#30363D" stroke-width="1.5"/>
+
+  <!-- Left: Identity & Value -->
+  <g id="hero-identity" transform="translate(56 48)">
+    <!-- Context Eyebrow -->
+    <rect x="0" y="0" width="440" height="34" rx="8" fill="#161B22" stroke="#30363D" stroke-width="1.2"/>
+    <circle cx="18" cy="17" r="5" fill="#38BDF8"/>
+    <text x="34" y="23" fill="#38BDF8"
+          font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, monospace"
+          font-size="16" font-weight="600" letter-spacing="0.5">ROS 2 HUMBLE · C++17/20 · DEVCONTAINER</text>
+
+    <!-- Repository Name -->
+    <text x="0" y="108" fill="#F0F6FC"
+          font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif"
+          font-size="60" font-weight="800" letter-spacing="-1">ros2-devbox</text>
+
+    <!-- Plain-language Promise -->
+    <text x="0" y="156" fill="#C9D1D9"
+          font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif"
+          font-size="22" font-weight="500">一条命令打开任意 ROS 2 / C++ 仓库的容器开发环境</text>
+    <text x="0" y="190" fill="#8B949E"
+          font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif"
+          font-size="20">宿主机零污染 · 业务仓零侵入 · 开箱即用 clangd / GDB</text>
+
+    <!-- Factual Metadata Pills -->
+    <g transform="translate(0 232)">
+      <rect x="0" y="0" width="166" height="40" rx="10" fill="#161B22" stroke="#30363D" stroke-width="1.2"/>
+      <text x="83" y="26" text-anchor="middle" fill="#F0F6FC"
+            font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, monospace"
+            font-size="18" font-weight="600">amd64 + arm64</text>
+
+      <rect x="180" y="0" width="152" height="40" rx="10" fill="#161B22" stroke="#30363D" stroke-width="1.2"/>
+      <text x="256" y="26" text-anchor="middle" fill="#34D399"
+            font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif"
+            font-size="18" font-weight="600">零侵入垫片</text>
+
+      <rect x="346" y="0" width="166" height="40" rx="10" fill="#161B22" stroke="#30363D" stroke-width="1.2"/>
+      <text x="429" y="26" text-anchor="middle" fill="#38BDF8"
+            font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif"
+            font-size="18" font-weight="600">共享插件缓存卷</text>
+    </g>
+  </g>
+
+  <!-- Right: Native Terminal + Container Proof -->
+  <g id="hero-proof" transform="translate(612 40)">
+    <!-- Terminal Window -->
+    <rect x="0" y="0" width="532" height="300" rx="14" fill="#161B22" stroke="#30363D" stroke-width="1.5"/>
+    <!-- Window Header -->
+    <line x1="0" y1="42" x2="532" y2="42" stroke="#30363D" stroke-width="1.2"/>
+    <circle cx="22" cy="21" r="6" fill="#30363D"/>
+    <circle cx="42" cy="21" r="6" fill="#30363D"/>
+    <circle cx="62" cy="21" r="6" fill="#30363D"/>
+    <text x="86" y="27" fill="#8B949E"
+          font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, monospace"
+          font-size="16">host → devcontainer:/workspace</text>
+
+    <!-- Command Line -->
+    <text x="24" y="80" fill="#34D399"
+          font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, monospace"
+          font-size="20" font-weight="700">$</text>
+    <text x="46" y="80" fill="#F0F6FC"
+          font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, monospace"
+          font-size="20" font-weight="600">rosbox open ./my_robot_pkg</text>
+
+    <!-- Container Boundary Box -->
+    <rect x="24" y="102" width="484" height="174" rx="10" fill="#0D1117" stroke="#38BDF8" stroke-width="1.5" stroke-dasharray="6 4"/>
+    <text x="40" y="130" fill="#38BDF8"
+          font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, monospace"
+          font-size="18" font-weight="600">/workspace (rosbox:humble)</text>
+
+    <!-- Mount Lines -->
+    <circle cx="46" cy="158" r="3.5" fill="#38BDF8"/>
+    <text x="60" y="164" fill="#C9D1D9"
+          font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, monospace"
+          font-size="18">src/my_robot_pkg</text>
+    <text x="306" y="164" fill="#8B949E"
+          font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif"
+          font-size="18">← 仅挂载源码</text>
+
+    <circle cx="46" cy="190" r="3.5" fill="#38BDF8"/>
+    <text x="60" y="196" fill="#C9D1D9"
+          font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, monospace"
+          font-size="18">.vscode/</text>
+    <text x="306" y="196" fill="#8B949E"
+          font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif"
+          font-size="18">← clangd · GDB</text>
+
+    <circle cx="46" cy="222" r="3.5" fill="#38BDF8"/>
+    <text x="60" y="228" fill="#C9D1D9"
+          font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, monospace"
+          font-size="18">Makefile</text>
+    <text x="306" y="228" fill="#8B949E"
+          font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif"
+          font-size="18">← colcon + Ninja</text>
+
+    <!-- Status Footer inside Container Box -->
+    <text x="40" y="260" fill="#34D399"
+          font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, monospace"
+          font-size="18" font-weight="600">✓ build/install/log 留在容器内，宿主机零污染</text>
+  </g>
+</svg>
